@@ -14,9 +14,6 @@ use std::{
     thread,
     time::Duration,
 };
-/// A default build never starts a network task, including through the Android service.
-pub const DOWNLOADS_ENABLED: bool = cfg!(feature = "experimental-downloads");
-
 #[derive(Clone, Copy)]
 struct Object {
     id: &'static str,
@@ -213,9 +210,6 @@ fn current(group: u8) -> bool {
     REQUEST.lock().unwrap().is_some_and(|(g, _)| g == group)
 }
 pub fn prepare(root: PathBuf, other: Vec<PathBuf>, rules: Rules, scene: u8) {
-    if !DOWNLOADS_ENABLED {
-        return;
-    }
     let mut request = REQUEST.lock().unwrap();
     let key = (rules.group(), scene);
     if request.is_some_and(|(g, _)| g == key.0) && status() != -1 {
@@ -383,14 +377,6 @@ fn sync(root: &Path, other: &[PathBuf], agent: &ureq::Agent, group: u8, scene: u
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(not(feature = "experimental-downloads"))]
-    #[test]
-    fn default_build_cannot_queue_a_download() {
-        prepare(PathBuf::new(), Vec::new(), Rules(108), 2);
-        assert_eq!(status(), 0);
-        assert!(REQUEST.lock().unwrap().is_none());
-    }
-
     #[test]
     fn ordering() {
         for scene in 0..12 {

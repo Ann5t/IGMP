@@ -2,7 +2,7 @@ use super::{Phase, Session, journal::Journal, phrase};
 use jni::{
     JNIEnv,
     objects::{JClass, JString},
-    sys::{jboolean, jint, jlong, jshortArray},
+    sys::{jint, jlong, jshortArray},
 };
 use std::{path::Path, sync::Mutex};
 
@@ -262,17 +262,13 @@ pub extern "system" fn Java_dev_igmp_Playback_choose(env: JNIEnv, _: JClass) -> 
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_igmp_Playback_downloadsEnabled(_: JNIEnv, _: JClass) -> jboolean {
-    super::assets::DOWNLOADS_ENABLED.into()
-}
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_igmp_Playback_prepare(
     mut env: JNIEnv,
     _: JClass,
     path: JString,
     code: jint,
 ) {
-    if !super::assets::DOWNLOADS_ENABLED || !(0..180).contains(&code) {
+    if !(0..180).contains(&code) {
         return;
     }
     if let Ok(p) = env.get_string(&path) {

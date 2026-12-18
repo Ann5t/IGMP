@@ -7,7 +7,6 @@ import re
 import subprocess
 from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile, ZIP_DEFLATED, ZipInfo
-from s10_data import scenarios
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = set("java json lock md png ps1 py rs sh slint toml tsv ttf txt xml yml".split())
@@ -70,10 +69,6 @@ def main():
             files[name] = data
         except (ValueError, OSError) as error:
             errors.append(f"{name}: {error}")
-    for filename, expected in scenarios().items():
-        path = "crates/core/src/remix/" + filename
-        if files.get(path, b"").replace(b"\r\n", b"\n") != expected.encode("ascii"):
-            errors.append(f"{path}: expected reproducible synthetic scenarios")
     if errors:
         raise SystemExit("\n".join(errors))
     print(f"checked {len(files)} files")

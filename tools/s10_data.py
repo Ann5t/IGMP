@@ -1,71 +1,44 @@
-"""Generate the built-in synthetic scenarios without recordings or private inputs."""
-import argparse
+"""Generate anonymous board histories from the research directory, no music predictions."""
 from pathlib import Path
+import json, sys, re
+from statistics import median
+root = Path(__file__).resolve().parents[1]
+lab = Path(sys.argv[1]) if len(sys.argv)>1 else root.parent/'IGMP-S10-lab'
+d=lab/'private/r12'
+read=lambda name: json.loads((d/name).read_text(encoding='utf8'))
+st=read('stagefix.json')
+ledger=read('ledger.json')
+ends=[0,2139,1839,1790,1888,2226,2194,1872,2117,2348]
+bank=[]
+for i in range(1,10):
+    end=ends[i]
+    events=[(round(t*10),k) for k,t in st[str(i)].items() if t<end]
+    board=''
+    for row in ledger:
+        if row['game']!=i or row['kind'] not in ['面板候选','短暂上下场']:continue
+        t=row['time']
+        if t>=end or row['stage'].endswith('-4') and t>200:continue
+        if (i==3 and 399<t<415 or i==7 and 543<t<547 or i==8 and 2086<t<2088):continue
+        new=row['detail'].split(' → ')[1].split('，')[0]
+        if not re.fullmatch('([A-Z][1-9])+',new) or board==new:continue
+        board=new
+        events.append((round(t*10),new))
+    for j,t,dur,other in [(3,4098,19,'B2E2K1'),(7,5432,33,'B3E1T1'),(8,20869,7,'B1C5D1U2')]:
+        if i==j:events.extend([(t,'@'+other),(t+dur,'@')])
+    events.append((end*10,'!'))
+    bank.append(' '.join(f'{t}:{code}'for t,code in sorted(events)))
+out=root/'crates/core/src/remix'
+out.mkdir(exist_ok=True)
+(out/'routes.txt').write_text('\n'.join(bank)+'\n',encoding='ascii')
+print('routes',len(bank),'median seconds',median(ends[1:]))
+for i,line in enumerate(bank):print(i+1,' '.join(k.split(':')[1]for k in line.split() if '-'not in k))
 
-ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "crates/core/src/remix"
-
-# Each row is a musical progression, not a player or a match history.
-# The entries describe the opener, stage 2, stage 3, pivot, late game and finale.
-PROGRESSIONS = (
-    ("B1", "B2T1", "B4T1", "B4T2", "B4T3S1", "B6T2S1"),
-    ("C1", "C3", "C3E2", "C5E2", "C5E2M1", "C5E2M1I1"),
-    ("A1", "A2K1", "A4K1", "A4K3", "A4K3I1", "A6K3"),
-    ("H1", "H3", "H3J2", "H5J2", "H5J2S1", "H5J3S1"),
-    ("F1", "F2P1", "F3P2", "F4P3", "F4P3S1", "F5P3S1"),
-    ("T1", "T2B1", "T4B1", "T4B2I1", "T6B1I1", "T6B2I1"),
-    ("D1", "D3J1", "D3U1", "D4U2", "D5U2I1", "D5U3I1"),
-    ("K1", "K3", "K3E2", "K5E2", "K5E2U1", "K7E1U1"),
-    ("P1", "P3", "P3B2", "P5B2", "P5B2M1", "P7B1M1"),
-)
-
-
-def route(index, boards):
-    """Emit decisecond anchors and edits. Stage 1 is shorter than later stages."""
-    edits = dict(zip((12, 21, 32, 42, 51, 61), boards, strict=True))
-    events = []
-    start = 0
-    for stage, rounds in enumerate((4, 7, 7, 7, 7, 2 + index % 6), start=1):
-        for step in range(1, rounds + 1):
-            key = stage * 10 + step
-            events.append((start, f"{stage}-{step}"))
-            if key in edits:
-                events.append((start + 40 + index * 3, edits[key]))
-            if key == 25 + index % 3:
-                # Include both brief glances and visits that cross the one-second filter.
-                away = PROGRESSIONS[(index + 2) % len(PROGRESSIONS)][1]
-                events.extend(((start + 150, "@" + away), (start + 155 + 15 * (index % 3), "@")))
-            base = 25 if stage == 1 else 34 if step == 4 else 52 + stage * 2
-            start += 10 * (base + (17 * index + 7 * key) % 13)
-    events.append((start, "!"))
-    return " ".join(f"{time}:{code}" for time, code in events)
-
-
-def scenarios():
-    routes, shops = [], []
-    for index, boards in enumerate(PROGRESSIONS):
-        routes.append(route(index, boards))
-        # Each shop sequence covers 4-1, 4-2, 4-3, 4-5 and 4-6, skipping the draft.
-        current, pivot = boards[2:4]
-        interim = current + ("S1" if "S" not in pivot else "I1")
-        shops.append(f"6,11,19,72,78 {current} {current} {interim} {pivot} {pivot}")
-        shops.append(f"4,7,12,15,20,24,84,87 {current} {interim} {pivot} {pivot} {pivot}")
-    return {"routes.txt": "\n".join(routes) + "\n", "shops.txt": "\n".join(shops) + "\n"}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="compare without writing")
-    args = parser.parse_args()
-    for name, content in scenarios().items():
-        path = OUTPUT / name
-        if args.check:
-            if path.read_text(encoding="ascii") != content:
-                raise SystemExit(f"Unexpected {name}. Check the scenario generator before committing.")
-        else:
-            path.write_text(content, encoding="ascii", newline="\n")
-        print(name, len(content.splitlines()))
-
-
-if __name__ == "__main__":
-    main()
+# Only shop changes observed on-screen are retained from the earlier calibration.
+rows=json.loads((lab/'r11/player_check.json').read_text())['new']
+codes=dict(zip('8bit punk country disco emo edm heartsteel illbeats jazz kda maestro pentakill mixmaster truedamage hyperpop'.split(),'ABCDEFHIJKMPSTU'))
+episodes=[]
+for row in rows:
+    refresh=[str(int(t-row['first'])) for t in row['refresh']]
+    origins=[''.join(sorted(codes[k]+str(n) for k,n in a.items())) or '-' for a in row['active']]
+    episodes.append(','.join(refresh or ['-'])+' '+' '.join(origins))
+(out/'shops.txt').write_text('\n'.join(episodes)+'\n',encoding='ascii')

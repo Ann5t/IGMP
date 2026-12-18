@@ -42,17 +42,6 @@ pub fn lab() -> bool {
         )
     })
 }
-pub fn offline() -> bool {
-    !igmp_core::assets::DOWNLOADS_ENABLED || lab() || env::args().any(|a| a == "--offline")
-}
-// Acknowledging the local-only notice must never authorize a later network build.
-pub fn notice() -> &'static str {
-    if offline() {
-        "notice-local-v1"
-    } else {
-        "notice-v1"
-    }
-}
 pub fn online() -> bool {
-    !offline() && read(notice()) == Some(1)
+    !lab() && !env::args().any(|a| a == "--offline") && read("notice-v1") == Some(1)
 }

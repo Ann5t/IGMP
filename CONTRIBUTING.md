@@ -10,7 +10,7 @@ IGMP 在一个 Cargo 工作区里维护两种声景。分支只用来隔离开�
 | --- | --- | --- |
 | `main` | 两个模式可共同运行的基线 | [播放器](crates/app/src/main.rs)、[共享核心](crates/core/src/lib.rs)、[Android](platforms/android/src/lib.rs) |
 | `codex/minecraft` | Java 版音乐调度、世界、环境、资源识别 | [music.rs](crates/core/src/music.rs)、[world.rs](crates/core/src/world.rs)、[ambient.rs](crates/core/src/ambient.rs)、[local.rs](crates/core/src/local.rs)、[assets.rs](crates/core/src/assets.rs)、[曲库工具](tools/catalog.py) |
-| `codex/tft-s10` | 自动对局、声部选择、节拍混音、本地分轨 | [sim.rs](crates/core/src/remix/sim.rs)、[rules.rs](crates/core/src/remix/rules.rs)、[混音](crates/core/src/remix/mod.rs)、[合成场景](tools/s10_data.py)、[分轨工具](tools/s10_pack.py) |
+| `codex/tft-s10` | 自动对局、声部选择、节拍混音、本地分轨 | [sim.rs](crates/core/src/remix/sim.rs)、[rules.rs](crates/core/src/remix/rules.rs)、[混音](crates/core/src/remix/mod.rs)、[对局数据工具](tools/s10_data.py)、[分轨工具](tools/s10_pack.py) |
 
 首次在新机器上并行开发，可以在刚克隆的仓库运行以下命令。已有工作树时直接进入相应目录即可。
 
@@ -41,8 +41,8 @@ cargo check --workspace --locked --all-targets --all-features
 cargo build --locked --release -p igmp
 ```
 
-S10 场景只从生成器产生，修改配方后运行 `python -B tools/s10_data.py`，连同两份输出提交。用 `--check` 只读核对。外部录音、逐局观测、游戏对象、密钥、签名、日志和诊断包留在仓库之外。用可独立生成的最小示例重现问题。
+S10 运行时只读紧凑的时间和阵容编码，开发和构建无需原始录像。外部录音、逐局观测、游戏对象、密钥、签名、日志和诊断包留在仓库之外。用可独立生成的最小示例重现问题。
 
 ## 发布边界
 
-默认构建离线运行。实验性资源下载不随默认构建启用。请保留首次说明、关于页、Slint 声明与第三方许可信息。[发布检查](docs/发布检查.md)单独记录源码、安装包和外部资源的状态。
+离线测试可使用桌面端的 `--offline`。请保留首次说明、关于页、Slint 声明与第三方许可信息。[发布检查](docs/发布检查.md)单独记录源码、安装包和外部资源的状态。

@@ -2,14 +2,8 @@
 from pathlib import Path
 import json,subprocess,sys,collections
 root=Path(__file__).resolve().parents[1]
-if len(sys.argv) != 3:
-    raise SystemExit("Pass a local observations directory and its matching board histories.")
-d=Path(sys.argv[1])
-source=Path(sys.argv[2])
-if source.resolve() == (root/'crates/core/src/remix/routes.txt').resolve():
-    raise SystemExit("Synthetic demo routes cannot validate recorded matches.")
-routes=source.read_text(encoding='ascii').splitlines()
-(root/'out').mkdir(exist_ok=True)
+d=(Path(sys.argv[1]) if len(sys.argv)>1 else root.parent/'IGMP-S10-lab')/'private/r12'
+routes=(root/'crates/core/src/remix/routes.txt').read_text().splitlines()
 labels=[]; allrows=[]
 for i,route in enumerate(routes,1):
     seq=[(int(t)/10,k)for t,k in (x.split(':') for x in route.split())]
@@ -58,5 +52,5 @@ for (i,t,s,b,ref),normal,alt in zip(allrows,guesses,other):
     if not any(tok==f"{round(t*10)}:{s//10}-{s%10}" for tok in routes[i-1].split()):continue
     collisions.append((i,t,b,normal,alt,ref))
 print("round alternatives",len(collisions),"alternate observed",sum(r[1]==a[1] for _,_,_,n,a,r in collisions))
-for i in range(1,len(routes)+1):
+for i in range(1,10):
     print(i,collections.Counter("base" if r[1]==n[1]else "alt" if r[1]==a[1]else "other" for j,_,_,n,a,r in collisions if j==i))

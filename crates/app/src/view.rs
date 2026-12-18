@@ -136,7 +136,7 @@ in property<int> progress:0;in property<int> phase;in property<bool> mobile;
                 Text {wrap:word-wrap;color:#e4ddca;font-size:15px;
                     text:root.zh?"IGMP 是独立开发的非官方播放器，与 Mojang 和 Microsoft 无关。音乐和音效归各自权利人所有。请仅使用你有权使用的资源。":"IGMP is an independent player, unaffiliated with Mojang or Microsoft. Audio belongs to its respective owners. Use only resources you have permission to use.";}
                 Text {wrap:word-wrap;color:#e4ddca;font-size:15px;
-                    text:root.offline?(root.zh?"离线播放使用本地文件或内置原创试听。诊断日志仅保存在本机。":"Offline playback uses local audio or original demos. Diagnostics stay on this device."):(root.zh?"继续后会检查版本，并从官方服务器补齐所选版本的音频，默认约 159 MiB，可能使用移动数据。诊断日志只保存在本机。":"Continuing checks versions and downloads missing audio from official servers. The default set is about 159 MiB and may use mobile data. Diagnostics stay on this device.");}
+                    text:root.offline?(root.zh?"离线模式仅使用已有资源。":"Offline mode uses existing files only."):(root.zh?"继续后会检查版本，并从官方服务器补齐所选版本的音频，默认约 159 MiB，可能使用移动数据。诊断日志只保存在本机。":"Continuing checks versions and downloads missing audio from official servers. The default set is about 159 MiB and may use mobile data. Diagnostics stay on this device.");}
                 if root.save-error:Text {text:root.zh?"无法保存，请检查存储空间":"Could not save. Check storage.";color:#f3bc94;}
                 if !root.accepted:HorizontalLayout {spacing:8px;height:48px;
                     Control {label:root.zh?"退出":"Exit";tapped=>{root.action(33,false);}}
@@ -159,7 +159,6 @@ in property<int> progress:0;in property<int> phase;in property<bool> mobile;
                     label:root.zh?(root.autostart?"打开时自动播放 · 开":"打开时自动播放 · 关"):(root.autostart?"Play on launch · On":"Play on launch · Off");
                     tapped=>{root.autostart=!root.autostart;root.action(root.autostart?39:38,false);}
                 }
-                if root.about:Text {wrap:word-wrap;color:#e4ddca;font-size:14px;text:"IGMP isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.";}
                 if root.about:Control {label:root.zh?"返回播放器":"Back to player";tapped=>{root.about=false;root.volume=false;root.expanded=false;root.s10=false;}}
             }
 

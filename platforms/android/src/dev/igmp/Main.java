@@ -26,7 +26,7 @@ public final class Main extends NativeActivity {
     }
   };
   private void prepareAudio() {
-    if (!downloadsEnabled() || !accepted() || remixMode()) return;
+    if (!accepted() || remixMode()) return;
     Playback.prepare(getNoBackupFilesDir().getPath(),Playback.rules);
     ui.removeCallbacks(progress);
     ui.post(progress);
@@ -42,13 +42,11 @@ public final class Main extends NativeActivity {
     return Playback.zh=getPreferences(0).getBoolean("zh",Locale.getDefault().getLanguage().equals("zh"));
   }
   public boolean autoPlay(){return getPreferences(0).getBoolean("autoPlay",false);}
-  public boolean downloadsEnabled() { return Playback.downloadsEnabled(); }
-  private String noticeKey() { return downloadsEnabled() ? "noticeV1" : "noticeLocalV1"; }
   public boolean accepted() {
-    return getPreferences(0).getBoolean(noticeKey(),false);
+    return getPreferences(0).getBoolean("noticeV1",false);
   }
   public boolean acceptNotice() {
-    boolean saved=getPreferences(0).edit().putBoolean(noticeKey(),true).commit();
+    boolean saved=getPreferences(0).edit().putBoolean("noticeV1",true).commit();
     if (saved) runOnUiThread(this::prepareAudio);
     return saved;
   }

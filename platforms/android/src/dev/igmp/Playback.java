@@ -12,7 +12,6 @@ public class Playback extends Service {
   static {
     System.loadLibrary("igmp_core");
   }
-  static native boolean downloadsEnabled();
   static native void prepare(String path,int rules);
   static native int progress();
   static native void lifecycle(String root, int kind, long value);

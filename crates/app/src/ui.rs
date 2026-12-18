@@ -21,8 +21,8 @@ pub fn launch(tx: mpsc::Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
     window.set_zh(!std::env::args().any(|x| x == "--en") && profile::read("zh") != Some(0));
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_license_text(include_str!("../../../LICENSE").into());
-    window.set_accepted(profile::lab() || profile::read(profile::notice()) == Some(1));
-    window.set_offline(profile::offline());
+    window.set_accepted(profile::lab() || profile::read("notice-v1") == Some(1));
+    window.set_offline(std::env::args().any(|a| a == "--offline"));
     if !profile::lab() {
         restore_rules(&window, profile::rules().into());
         window.set_nature(profile::read("nature") != Some(0));
@@ -109,7 +109,7 @@ pub fn launch(tx: mpsc::Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
         }
         if code == 32 || code == 34 {
             if code == 32 {
-                let ok = profile::store(profile::notice(), 1).is_ok();
+                let ok = profile::store("notice-v1", 1).is_ok();
                 if let Some(w) = watcher.upgrade() {
                     w.set_accepted(ok);
                     w.set_save_error(!ok);
@@ -126,7 +126,7 @@ pub fn launch(tx: mpsc::Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
             }
             return;
         }
-        if !profile::lab() && profile::read(profile::notice()) != Some(1) {
+        if !profile::lab() && profile::read("notice-v1") != Some(1) {
             return;
         }
         if matches!(code, 11 | 12) {
@@ -317,7 +317,6 @@ mod screen_tests {
         let clock = Rc::new(std::cell::Cell::new(0));
         slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
         let view = Lab::new().unwrap();
-        view.set_offline(profile::offline());
         view.set_license_text(include_str!("../../../LICENSE").into());
         view.show().unwrap();
         view.set_track("Sweden".into());

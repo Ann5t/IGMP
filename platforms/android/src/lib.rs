@@ -41,20 +41,7 @@ fn launch(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Err
     // AndroidApp owns the JVM and Activity. Promote the borrowed handle to our
     // own global ref for callbacks; drop it with this particular Slint window.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }?;
-    let (
-        activity,
-        remix,
-        zh,
-        initial,
-        fast,
-        rules,
-        snapshot,
-        nature,
-        level,
-        accepted,
-        auto,
-        online,
-    ) = {
+    let (activity, remix, zh, initial, fast, rules, snapshot, nature, level, accepted, auto) = {
         let mut env = vm.attach_current_thread()?;
         let object = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
         let global = env.new_global_ref(&object)?;
@@ -68,12 +55,8 @@ fn launch(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Err
         let level = env.call_method(&object, "musicPercent", "()I", &[])?.i()?;
         let auto = env.call_method(&object, "autoPlay", "()Z", &[])?.z()?;
         let accepted = env.call_method(&object, "accepted", "()Z", &[])?.z()?;
-        let online = env
-            .call_method(&object, "downloadsEnabled", "()Z", &[])?
-            .z()?;
         (
             global, remix, zh, initial, fast, rules, snapshot, nature, level, accepted, auto,
-            online,
         )
     };
     slint::android::init(app)?;
@@ -82,7 +65,6 @@ fn launch(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Err
     view.set_remix_mode(remix);
     view.set_autostart(auto);
     view.set_accepted(accepted);
-    view.set_offline(!online);
     view.set_version(env!("CARGO_PKG_VERSION").into());
     view.set_license_text(include_str!("../../../LICENSE").into());
     view.set_music_percent(level);

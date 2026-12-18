@@ -6,7 +6,6 @@ use std::{
     path::Path,
 };
 fn main() -> std::io::Result<()> {
-    std::fs::create_dir_all("out")?;
     let seed = (0..5000)
         .find(|seed| simulate(*seed, None).route == 6)
         .unwrap();
