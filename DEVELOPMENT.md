@@ -4,7 +4,75 @@
 
 这里保留了原型迭代时的版本记录。文中的 out 文件均为本地生成物，仓库没有预编译安装包。不同阶段的耗时和资源量仅对应当时的构建与设备。
 
-## C2 开发版
+## 0.1.17-dev 共享播放器
+
+当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 调试宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。桌面试听需要信任并配对一个本地声景目录，发布公钥与公开默认库尚未配置。配套开发库使用全新的本地测试密钥。两边均应使用包含[接口第一版候选](docs/声景接口第一版.md)的配套提交。
+
+### Windows 与 Linux
+
+在 IGMP 根目录执行下列命令。需要 Rust stable、Python 3.11+。Linux 同时需要构建工具、pkg-config、ALSA 开发库、可用的 PulseAudio 兼容服务和系统字体。
+
+```sh
+rustup target add wasm32-unknown-unknown
+python -B ../IGMP-Soundscapes/tools/assemble.py --player . --profile preview
+cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --data lab/first --offline
+```
+
+- `--library` 指向包含 `public.hex` 和 `library/catalog.json` 的可信开发目录。配套工具会运行本地构建脚本，先审查再执行。
+- `--data` 隔离设置、缓存与日志。`--offline` 禁止外部资源请求。可重复传入 `--objects DIR` 只读查找已有的对象目录。`--muted` 在最后一步静音，仍实际打开音频设备，适合无声检查。
+- `python -B tools/preview.py` 生成 `out/IGMP-preview.exe` 或 `out/IGMP-preview`，可以加 `--objects DIR`。程序记住本机配套目录和验证公钥。直接打开即可，不要移动配套目录。双击运行允许在用户确认相应声景的说明后联网。目录或公钥改变需重新构建。这个程序包含本机路径，不能用作发行包。
+- Windows 正常启动默认支持托盘。指定 `--data` 或 `--muted` 关闭托盘，退出时只影响测试进程。Linux 暂无托盘。按需打开「设置」更改声景选项、音量或启动时播放。调试时在新目录验证首次说明，不要直接重写用户的设置。
+- `IGMP_LIBRARY_KEY` 和 `IGMP_LIBRARY_URL` 是将来网络构建的编译期选项。网络版不能从同一个远端自取公钥作为可信依据。仅编译源码且未配公钥时，运行须传 `--library`。
+
+### 在 WSL 中复测 Linux
+
+[微软的跨文件系统指南](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems#file-storage-and-performance-across-file-systems)建议把 Linux 侧频繁读写的文件放在 WSL 文件系统中。Windows 版可以继续使用原工作区。在 Linux 的主目录另备两个经过审查的源码副本，按上一节在 Linux 内生成本地声景目录。每次只导入需要的素材，保留原有文件。
+
+- 用 `findmnt -no FSTYPE -T <目录>` 分别检查源码、Cargo 产物、声景目录、对象缓存、测试档案与日志。WSL2 下通常会看到 `ext4`，Windows 挂载盘可能显示 `9p`。仅设置 `CARGO_TARGET_DIR` 仍可能跨盘读取音频。声景打包、验证、旧版导入和本机预览脚本通过 [Cargo 元数据](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) 查找构建输出，支持默认目录、项目配置与环境变量。
+- 下面的例子从播放器根目录启动无界面的静音输出检查。声景目录和 `lab` 目录均位于 Linux 文件系统。`IGMP_LAB_OBJECTS` 指向已有且有权使用的对象目录。若没有这些对象，可不设置该变量，记录中须注明使用的是合成试听。程序只在隔离目录中模拟接受说明。
+
+```sh
+export IGMP_LAB_ORIGIN=https://resources.download.minecraft.net
+export IGMP_LAB_SECONDS=7
+mkdir -p lab
+profile=$(mktemp -d "$PWD/lab/linux.XXXXXXXX")
+cargo run --offline --locked --release -p igmp-client --no-default-features --example smoke -- \
+  ../IGMP-Soundscapes/out/preview "$profile" tft-set10 minecraft-java tft-set10
+```
+
+比较挂载盘时，保持同一可执行文件、音源、设备和声景顺序，每轮新建独立测试档案。分开报告首次启动、切换耗时和缺帧。WSL 同时涉及虚拟化和音频转发，单次缺帧无法定位具体原因。[对照记录](results/共享播放器验证.md)列出当时的运行方式。
+
+### Android
+
+Windows 开发机使用 JDK 21、Android SDK 35、Build Tools 35.0.0 与 NDK，设置 `JAVA_HOME`、`ANDROID_HOME` 和 `ANDROID_NDK_HOME`，确保 `adb` 在可执行路径。先按上节整理声景库。以下命令中 `$serial` 为专用测试设备序列号。
+
+```powershell
+rustup target add aarch64-linux-android x86_64-linux-android
+pwsh -File tools/android-preview.ps1
+adb -s $serial install -r out/igmp-preview.apk
+python -B tools/pair_android.py --serial $serial
+adb -s $serial shell am start -W -n dev.igmp.preview/.Main
+```
+
+安装调试包和放入本地声景库分开执行。APK 只固定公钥。配对脚本只传目录索引及当前索引引用的文件，最后替换索引。不要复制整个 `out`。包名 `dev.igmp.preview` 独立于旧版。
+
+模拟器可用 `pwsh -File tools/android-preview.ps1 -Lab -X86Only` 和 `out/igmp-lab.apk`，配对时相应加 `--lab`。实验包强制离线和静音，使用 `no_backup/lab`。两种调试包包名相同，安装前确认设备。真机长时间锁屏、音频路由、电话打断与电量仍需复核。
+
+### 迁移与对照
+
+旧版继续使用原目录。要在副本中验证升级，停止旧程序并备份数据，从声景库运行 `python -B tools/import_legacy.py --source <旧版数据副本> --output <全新目录> --player <IGMP根目录>`。新程序用 `--data` 指向生成目录。只转换本地数据，不自动接受新声明。旧版可通过 `cargo run --locked --release -p igmp --features legacy --bin igmp-legacy -- --offline` 对照。不要让两个进程同时写同一数据目录。
+
+### 复测
+
+- 对照协议和两款游戏，在配套仓库执行 `python -B tools/verify.py --player ../IGMP --seconds 28800`。实际使用的播放器目录可以显式替换。测试在 `out/tests` 单独生成目录，旧包和测试包不会重写试听目录。
+- 验证完整静默间歇时运行 `cargo test --locked --release -p igmp-player --test transport twenty_minute_rest_reopens_the_device_on_its_own -- --ignored --nocapture`。该测试按墙钟等候 20 分钟，使用模拟设备回调。
+- [实测记录](results/共享播放器验证.md)区分真实设备输出、带窗口的程序和加速渲染，列出仍未验证的情形。
+
+## 0.1.16 及更早原型记录
+
+下文的窗口、安装脚本、专用参数和游戏目录针对旧版。如需重现，请使用基线 `59993ea`。
+
+### C2 开发版
 
 主屏从左到右为曲目音量、播放或暂停、设置。播放中静置约 3 秒后隐藏按钮，轻触画面或移动鼠标可唤出。曲间留白时隐藏曲名。设置中选择 Minecraft 可更改版本、漫游场景、环境音和间隔。云顶之弈 S10 可在设置中点「切换并播放」，默认用原创试听分轨模拟对局，支持独立准备的本地分轨。浏览选项不会切换。Minecraft 的清晨、白天、黄昏、夜晚、阴雨与雷暴共用播放世界的时钟。两款游戏各有横、竖屏构图。见 [风景与切换验证](results/风景与切换验证.md)。
 
