@@ -393,6 +393,7 @@ mod screen_tests {
                     assert_eq!(view.get_track(), "Sweden");
                 }
                 if let Some(dir) = std::env::var_os("IGMP_TEST_SNAPSHOTS") {
+                    std::fs::create_dir_all(&dir).unwrap();
                     let file = std::fs::File::create(
                         std::path::PathBuf::from(dir).join(format!("{w}-{state}.png")),
                     )

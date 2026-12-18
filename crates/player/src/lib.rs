@@ -21,6 +21,8 @@ pub enum Error {
     Invalid(&'static str),
     #[error("incompatible soundscape")]
     Incompatible,
+    #[error("the selected release has changed")]
+    Changed,
     #[error("resource unavailable")]
     Missing,
     #[error("cancelled")]
@@ -51,3 +53,13 @@ pub fn identifier(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
+
+#[cfg(test)]
+extern crate self as igmp_player;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod fixtures;
+
+#[cfg(test)]
+#[path = "../tests/common/host.rs"]
+mod host;

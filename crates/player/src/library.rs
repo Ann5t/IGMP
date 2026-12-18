@@ -96,9 +96,9 @@ impl Profile {
         state: Option<&str>,
     ) -> Result<()> {
         let latest = package.store.cached()?;
-        if !latest.catalog.allows(&package.release) {
-            return Err(Error::Incompatible);
-        }
+        latest
+            .catalog
+            .check_activation(&package.release, package.pinned)?;
         if state.is_some_and(|s| s.len() > STATE_LIMIT) {
             return Err(Error::Budget);
         }
@@ -176,6 +176,7 @@ pub struct Offer {
     store: Store,
     index: Index,
     release: Release,
+    pub(crate) pinned: bool,
     from: Option<Slot>,
     imported: Option<InitialState>,
 }
@@ -219,6 +220,7 @@ impl Store {
             store: self.clone(),
             index: signed,
             release,
+            pinned: pinned.is_some(),
             from: pinned.or(prior).cloned(),
             imported: profile.pending.get(id).cloned(),
         })
@@ -238,11 +240,9 @@ impl Offer {
         if self.needs_consent() && confirmed != self.release.terms().as_deref() {
             return Err(Error::Consent);
         }
-        let current = self.store.cached()?;
-        if !current.catalog.allows(&self.release) {
-            return Err(Error::Incompatible);
-        }
-        self.store.remember(&self.index)?;
+        let index = self
+            .store
+            .remember(&self.index, &self.release, self.pinned)?;
         let path = self.store.blob(&self.release.manifest, true, cancel)?;
         let data = read_file(&path, 1024 * 1024)?;
         if crate::catalog::hash(&data) != self.release.manifest.sha256 {
@@ -290,8 +290,9 @@ impl Offer {
         cancel.check()?;
         Ok(Arc::new(Package {
             store: self.store,
-            index: self.index,
+            index,
             release: self.release,
+            pinned: self.pinned,
             manifest,
             module,
             settings,
@@ -305,6 +306,7 @@ pub struct Package {
     pub(crate) store: Store,
     pub(crate) index: Index,
     pub(crate) release: Release,
+    pub(crate) pinned: bool,
     pub(crate) manifest: Manifest,
     pub(crate) module: Option<Vec<u8>>,
     pub(crate) state: Option<String>,

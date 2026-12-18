@@ -1,80 +1,19 @@
 mod common;
+#[path = "common/host.rs"]
+mod host;
 use common::Lab;
-use crossbeam_channel::{Receiver, unbounded};
+use host::{Host, consume};
 use igmp_player::{
-    Result,
     library::{Profile, Target},
-    output::{OpenDevice, Reader, Stream},
-    transport::{Command, Controller, Phase, Problem, Snapshot},
+    transport::{Command, Phase, Problem},
 };
 use std::time::{Duration, Instant};
-
-struct Handle;
-impl Stream for Handle {
-    fn pause(&self) -> Result<()> {
-        Ok(())
-    }
-    fn resume(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-struct Host {
-    controller: Controller,
-    snapshots: Receiver<Snapshot>,
-    outputs: Receiver<Reader>,
-}
-impl Host {
-    fn new(lab: &Lab) -> Self {
-        let (tx, outputs) = unbounded();
-        let open: OpenDevice = Box::new(move |r| {
-            tx.send(r).unwrap();
-            Ok(Box::new(Handle))
-        });
-        let (events, snapshots) = unbounded();
-        let controller = Controller::start(lab.store.clone(), open, false, move |s| {
-            let _ = events.send(s);
-        })
-        .unwrap();
-        let host = Self {
-            controller,
-            snapshots,
-            outputs,
-        };
-        host.until(|s| !s.refreshing && !s.items.is_empty());
-        host
-    }
-    fn until(&self, check: impl Fn(&Snapshot) -> bool) -> Snapshot {
-        let end = Instant::now() + Duration::from_secs(6);
-        loop {
-            let s = self
-                .snapshots
-                .recv_deadline(end)
-                .expect("expected snapshot within six seconds");
-            if check(&s) {
-                return s;
-            }
-        }
-    }
-    fn select(&self, id: &str) {
-        self.controller
-            .send(Command::Select(id.into(), Target::Play));
-    }
-    fn device(&self) -> Reader {
-        self.outputs.recv_timeout(Duration::from_secs(5)).unwrap()
-    }
-}
-fn consume(r: &mut Reader) -> f32 {
-    let mut samples = [0.; 4800];
-    r.fill(&mut samples, 48000, 2, |v| v);
-    samples[0]
-}
 
 #[test]
 fn pause_cancels_a_handoff_before_output_and_old_callbacks_cannot_resume() {
     let lab = Lab::new();
     lab.index(1, vec![lab.release("a", 1, 0), lab.release("b", 2, 0)]);
-    let h = Host::new(&lab);
+    let h = Host::new(&lab.store);
     h.select("a");
     let mut a = h.device();
     assert!(Profile::load(&lab.store).unwrap().active.is_none());
@@ -119,7 +58,7 @@ fn pause_cancels_a_handoff_before_output_and_old_callbacks_cannot_resume() {
 fn a_stale_confirmation_never_authorizes_the_next_selection() {
     let lab = Lab::new();
     lab.index(1, vec![lab.release("a", 1, 1), lab.release("b", 2, 2)]);
-    let h = Host::new(&lab);
+    let h = Host::new(&lab.store);
     let initial = lab.store.stats().library;
     h.select("a");
     let a = h.until(|s| s.consent.is_some()).consent.unwrap();
@@ -153,7 +92,7 @@ fn refresh_rejects_stale_ui_actions_and_dismisses_withdrawn_consent() {
     let lab = Lab::new();
     let first = lab.release("a", 1, 1);
     lab.index(1, vec![first.clone()]);
-    let h = Host::new(&lab);
+    let h = Host::new(&lab.store);
     h.select("a");
     let ticket = h.until(|s| s.consent.is_some()).consent.unwrap().ticket;
     let second = lab.release("a", 2, 0);
@@ -180,7 +119,7 @@ fn refresh_rejects_stale_ui_actions_and_dismisses_withdrawn_consent() {
 fn failed_device_before_confirmation_recovers_the_old_deck() {
     let lab = Lab::new();
     lab.index(1, vec![lab.release("a", 1, 0), lab.release("b", 2, 0)]);
-    let h = Host::new(&lab);
+    let h = Host::new(&lab.store);
     h.select("a");
     let mut a = h.device();
     let level = consume(&mut a);
@@ -198,7 +137,7 @@ fn failed_device_before_confirmation_recovers_the_old_deck() {
 fn losing_a_device_during_playback_requires_an_explicit_resume() {
     let lab = Lab::new();
     lab.index(1, vec![lab.release("a", 1, 0)]);
-    let h = Host::new(&lab);
+    let h = Host::new(&lab.store);
     h.select("a");
     let mut a = h.device();
     consume(&mut a);
@@ -218,7 +157,7 @@ fn losing_a_device_during_playback_requires_an_explicit_resume() {
 fn twenty_minute_rest_reopens_the_device_on_its_own() {
     let lab = Lab::new();
     lab.index(1, vec![lab.release("rest", 1, 0)]);
-    let host = Host::new(&lab);
+    let host = Host::new(&lab.store);
     host.select("rest");
     let mut reader = host.device();
     for _ in 0..20 {
@@ -239,4 +178,273 @@ fn twenty_minute_rest_reopens_the_device_on_its_own() {
     host.controller.send(Command::Stop);
     host.until(|s| s.phase == Phase::Idle);
     println!("silence then automatic reopen: {delay:?}");
+}
+
+#[test]
+fn retry_reopens_the_selection_after_a_failed_download() {
+    let lab = Lab::new();
+    let release = lab.release("lake", 1, 1);
+    let path = lab.location(&release.manifest);
+    lab.index(1, vec![release]);
+    let body = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"truncated").unwrap();
+    let host = Host::new(&lab.store);
+    host.select("lake");
+    let prompt = host.until(|s| s.consent.is_some()).consent.unwrap();
+    host.controller.send(Command::Confirm(prompt.ticket));
+    let failed = host.until(|s| s.problem.is_some());
+    assert!(failed.current.is_none() && failed.loading.is_none());
+    assert!(Profile::load(&lab.store).unwrap().installed.is_empty());
+
+    std::fs::write(path, body).unwrap();
+    host.controller.send(Command::Retry);
+    let resuming = host.until(|s| s.loading.is_some() || s.consent.is_some());
+    assert_eq!(resuming.loading.as_deref(), Some("lake"));
+    assert!(resuming.consent.is_none());
+    let mut output = host.device();
+    assert!(consume(&mut output) > 0.);
+    assert_eq!(host.until(|s| s.playing()).current.unwrap().revision, 1);
+}
+
+#[test]
+fn retry_after_first_device_open_failed_uses_the_uncommitted_selection() {
+    let lab = Lab::new();
+    lab.index(1, vec![lab.release("lake", 1, 1)]);
+    let h = Host::new(&lab.store);
+    h.select("lake");
+    let prompt = h.until(|s| s.consent.is_some()).consent.unwrap();
+    h.controller.send(Command::Confirm(prompt.ticket));
+    let mut device = h.device();
+    device.fault().signal();
+    h.until(|s| s.problem == Some(Problem::Device) && s.loading.is_none());
+    assert_eq!(consume(&mut device), 0.);
+    assert!(Profile::load(&lab.store).unwrap().active.is_none());
+    h.controller.send(Command::Retry);
+    let mut replacement = h.device();
+    assert!(consume(&mut replacement) > 0.);
+    h.until(|s| s.playing() && s.problem.is_none());
+    assert_eq!(
+        Profile::load(&lab.store).unwrap().active.as_deref(),
+        Some("lake")
+    );
+}
+
+#[test]
+fn a_replaced_notice_is_presented_again_and_old_retry_cannot_confirm_it() {
+    let lab = Lab::new();
+    let first = lab.release("lake", 1, 1);
+    let path = lab.location(&first.manifest);
+    lab.index(1, vec![first.clone()]);
+    std::fs::write(&path, b"incomplete").unwrap();
+    let h = Host::new(&lab.store);
+    h.select("lake");
+    let old = h.until(|s| s.consent.is_some()).consent.unwrap();
+    h.controller.send(Command::Confirm(old.ticket));
+    h.until(|s| s.problem == Some(Problem::Integrity));
+    lab.publish(2, vec![first, lab.release("lake", 2, 2)], vec![]);
+    h.controller.send(Command::Refresh);
+    h.until(|s| s.catalog_sequence == 2);
+    let requests = lab.store.stats().library;
+
+    h.controller.send(Command::Retry);
+    let next = h.until(|s| s.consent.is_some() || s.problem.is_some());
+    let notice = next.consent.expect("ask about the changed notice");
+    assert_eq!(notice.notice.version, 2);
+    h.controller.send(Command::Confirm(old.ticket));
+    h.controller.send(Command::Retry);
+    h.controller.send(Command::Language(true));
+    let pending = h.until(|s| s.zh);
+    assert_eq!(pending.consent, Some(notice.clone()));
+    assert_eq!(lab.store.stats().library, requests);
+    h.controller.send(Command::Confirm(notice.ticket));
+    let mut device = h.device();
+    assert!(consume(&mut device) > 0.);
+    assert_eq!(h.until(|s| s.playing()).current.unwrap().revision, 2);
+}
+
+#[test]
+fn unrelated_refresh_keeps_the_open_notice_bound_to_the_same_release() {
+    let lab = Lab::new();
+    let lake = lab.release("lake", 1, 1);
+    lab.index(1, vec![lake.clone()]);
+    let h = Host::new(&lab.store);
+    h.select("lake");
+    let original = h.until(|s| s.consent.is_some()).consent.unwrap();
+    lab.publish(2, vec![lake, lab.release("sun", 1, 0)], vec![]);
+    h.controller.send(Command::Refresh);
+    let updated = h.until(|s| s.catalog_sequence == 2);
+    assert_eq!(updated.consent, Some(original.clone()));
+    h.controller.send(Command::Confirm(original.ticket));
+    let mut output = h.device();
+    assert!(consume(&mut output) > 0.);
+    assert_eq!(h.until(|s| s.playing()).current.unwrap().revision, 1);
+}
+
+#[test]
+fn retry_can_reopen_a_lost_device_without_reselecting_a_playing_session() {
+    let lab = Lab::new();
+    lab.index(1, vec![lab.release("lake", 1, 0)]);
+    let h = Host::new(&lab.store);
+    h.select("lake");
+    let mut output = h.device();
+    assert!(consume(&mut output) > 0.);
+    h.until(|s| s.playing() && s.progress.ready());
+    output.fault().signal();
+    h.until(|s| s.problem == Some(Problem::Device) && s.phase == Phase::Paused);
+    let count = lab.store.stats().library;
+    h.controller.send(Command::Retry);
+    let mut fresh = h.device();
+    assert!(consume(&mut fresh) > 0.);
+    assert_eq!(consume(&mut output), 0.);
+    h.until(|s| s.playing() && s.problem.is_none());
+    assert_eq!(lab.store.stats().library, count);
+}
+
+#[test]
+fn stopping_or_switching_during_a_long_rest_includes_the_rest_in_the_last_checkpoint() {
+    for switch in [false, true] {
+        let lab = Lab::new();
+        lab.index(1, vec![lab.release("a", 1, 0), lab.release("b", 1, 0)]);
+        let mut h = Host::new(&lab.store);
+        h.select("a");
+        let mut reader = h.device();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(12));
+            assert!(consume(&mut reader) > 0.);
+        }
+        h.until(|s| s.phase == Phase::Gap);
+        // Confirm that the worker has received the last callback and has
+        // parked for the long gap before measuring a quiet stretch.
+        std::thread::sleep(Duration::from_millis(140));
+        h.controller.send(Command::Language(true));
+        h.until(|s| s.zh);
+        std::thread::sleep(Duration::from_millis(340));
+        let event = if switch {
+            h.select("b");
+            let mut next = h.device();
+            assert!(consume(&mut next) > 0.0);
+            h.until(|s| s.current.as_ref().is_some_and(|v| v.id == "b"));
+            "suspended"
+        } else {
+            h.controller.send(Command::Stop);
+            h.until(|s| s.phase == Phase::Idle);
+            "stopped"
+        };
+        h.controller.close();
+        let diagnostics = lab.temp.path().join("data/diagnostics");
+        let file = std::fs::read_dir(diagnostics)
+            .unwrap()
+            .flatten()
+            .find(|p| p.path().extension().is_some_and(|x| x == "jsonl"))
+            .unwrap();
+        let last = std::fs::read_to_string(file.path())
+            .unwrap()
+            .lines()
+            .map(|s| serde_json::from_str::<serde_json::Value>(s).unwrap())
+            .find(|r| r["event"] == event && r["value"]["pack"] == "a")
+            .unwrap();
+        let stats = &last["value"];
+        assert_eq!(stats["consumed"], 48000);
+        assert!(stats["silent"].as_u64().unwrap() >= 300 * 48, "{last}");
+        assert!(stats["active_ms"].as_u64().unwrap() >= 1300, "{last}");
+    }
+}
+
+#[test]
+fn a_short_gap_keeps_the_same_device_and_no_new_callback_is_required() {
+    let lab = Lab::new();
+    let mut release = lab.release("lake", 1, 0);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(lab.location(&release.manifest)).unwrap()).unwrap();
+    manifest["program"]["gap_ms"] = 300.into();
+    release.manifest = lab.blob(&serde_json::to_vec(&manifest).unwrap());
+    lab.index(1, vec![release]);
+    let h = Host::new(&lab.store);
+    h.select("lake");
+    let mut reader = h.device();
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(consume(&mut reader) > 0.);
+    }
+    let end = Instant::now();
+    h.until(|s| s.phase == Phase::Gap);
+    h.until(|s| s.phase == Phase::Playing);
+    assert!(end.elapsed() >= Duration::from_millis(285));
+    assert!(
+        h.outputs.try_recv().is_err(),
+        "device reopened between adjacent tracks"
+    );
+    assert!(consume(&mut reader) > 0.);
+}
+
+#[test]
+fn revoking_an_unconfirmed_update_restores_the_still_playable_session() {
+    let lab = Lab::new();
+    let installed = lab.release("river", 1, 0);
+    lab.index(1, vec![installed.clone()]);
+    let h = Host::new(&lab.store);
+    h.select("river");
+    let mut original = h.device();
+    let sample = consume(&mut original);
+    assert!(sample > 0.);
+    h.until(|s| s.playing());
+
+    let update = lab.release("river", 2, 0);
+    lab.publish(2, vec![installed.clone(), update.clone()], vec![]);
+    h.controller.send(Command::Refresh);
+    h.until(|s| s.catalog_sequence == 2);
+    h.controller
+        .send(Command::Select("river".into(), Target::Update));
+    let mut trial = h.device();
+    assert_eq!(consume(&mut original), 0.);
+
+    // A new catalog arrives after preparation but before the first callback.
+    lab.publish(3, vec![installed], vec![update.manifest.sha256]);
+    h.controller.send(Command::Refresh);
+    let recovered = h.until(|s| s.catalog_sequence == 3);
+    assert_eq!(recovered.problem, Some(Problem::Incompatible));
+    assert!(recovered.playing());
+    assert_eq!(recovered.current.unwrap().revision, 1);
+    assert_eq!(consume(&mut trial), 0.);
+    assert_eq!(consume(&mut h.device()), sample);
+    assert_eq!(
+        Profile::load(&lab.store).unwrap().installed["river"]
+            .current
+            .revision,
+        1
+    );
+}
+
+#[test]
+fn a_delisted_first_install_cannot_use_another_packs_receipt() {
+    use igmp_player::{Error, store::Cancel};
+    let lab = Lab::new();
+    let first = lab.release("river", 1, 0);
+    let other = lab.release("sun", 1, 1);
+    let initial = lab.index(1, vec![first.clone(), other]);
+    let h = Host::new(&lab.store);
+    h.select("river");
+    let mut audio = h.device();
+    assert!(consume(&mut audio) > 0.);
+    h.until(|s| s.playing());
+    let profile = Profile::load(&lab.store).unwrap();
+    let offer = lab
+        .store
+        .offer(&initial, &profile, "sun", Target::Play)
+        .unwrap();
+    let terms = offer.release().terms();
+    h.select("sun");
+    let ticket = h.until(|s| s.consent.is_some()).consent.unwrap().ticket;
+    lab.publish(2, vec![first], vec![]);
+    h.controller.send(Command::Refresh);
+    let s = h.until(|s| s.catalog_sequence == 2);
+    assert!(s.consent.is_none());
+    assert_eq!(s.problem, Some(Problem::Changed));
+    h.controller.send(Command::Confirm(ticket));
+    assert!(matches!(
+        offer.prepare(terms.as_deref(), &Cancel::default()),
+        Err(Error::Changed)
+    ));
+    h.controller.send(Command::Language(true));
+    assert_eq!(h.until(|s| s.zh).current.unwrap().id, "river");
 }

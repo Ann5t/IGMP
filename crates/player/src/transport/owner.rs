@@ -1,6 +1,6 @@
 use super::deck::Deck;
 use super::*;
-use crate::library::Offer;
+use crate::{catalog::Release, library::Offer};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -17,6 +17,12 @@ impl Task {
     }
 }
 
+struct Selection {
+    mode: Target,
+    release: Release,
+    pinned: bool,
+}
+
 pub(super) struct Owner {
     store: Store,
     profile: Profile,
@@ -28,6 +34,9 @@ pub(super) struct Owner {
     dirty: bool,
     paused: bool,
     chosen: Option<Offer>,
+    // A failed start can only retry the very same reviewed revision. New
+    // selections, cancellation, pause and successful playback discard it.
+    selection: Option<Selection>,
     active: Option<Deck>,
     previous: Option<Deck>,
     trial: bool,
@@ -72,6 +81,7 @@ impl Owner {
             dirty: true,
             paused: false,
             chosen: None,
+            selection: None,
             active: None,
             previous: None,
             trial: false,
@@ -140,6 +150,7 @@ impl Owner {
         self.log(event,json!({"pack":d.session.package().release().id,"revision":d.session.package().release().revision,
             "active_ms":d.session.elapsed_ms(),"consumed":d.frames(),"missing_frames":d.missed(),"device_warnings":d.underruns()+d.priority_denied(),
             "device_underruns":d.underruns(),"priority_denied":d.priority_denied(),
+            "device_opens":d.opens,"device_resumes":d.resumes,"open_us":d.open_time.as_micros(),"resume_us":d.resume_time.as_micros(),
             "silent":m.silent,"rendered":m.rendered,"clipped":m.clipped,"events":m.events,
             "wakes":m.wakeups,"logic_us":m.logic_us,"longest_us":m.logic_max_us,"rejected":m.rejected}));
     }
@@ -160,6 +171,7 @@ impl Owner {
         }
         self.select.restart();
         self.chosen = None;
+        self.selection = None;
         self.view.loading = None;
         self.view.consent = None;
         if self.trial {
@@ -170,7 +182,17 @@ impl Owner {
         }
         self.dirty = true;
     }
+    fn failed_start(&mut self, e: &Error) {
+        self.problem(e);
+        self.view.loading = None;
+        let selection = self.selection.take();
+        self.abort();
+        self.selection = selection;
+    }
     fn choose(&mut self, id: String, mode: Target) -> Result<()> {
+        self.select_release(id, mode, None)
+    }
+    fn select_release(&mut self, id: String, mode: Target, retry: Option<&Release>) -> Result<()> {
         self.abort();
         self.view.problem = None;
         if mode == Target::Play && self.view.current.as_ref().is_some_and(|v| v.id == id) {
@@ -182,10 +204,27 @@ impl Owner {
         let index = self.index.as_ref().ok_or(Error::Network)?;
         let offer = self.store.offer(index, &self.profile, &id, mode)?;
         let release = offer.release();
+        let retry = match retry {
+            Some(expected) if expected != release => {
+                // A new first-install notice always requires a fresh click.
+                // Never silently substitute a different update or rollback.
+                if mode == Target::Play && offer.needs_consent() {
+                    None
+                } else {
+                    return Err(Error::Changed);
+                }
+            }
+            same => same,
+        };
+        self.selection = Some(Selection {
+            mode,
+            release: release.clone(),
+            pinned: offer.pinned,
+        });
         let ticket = self.select.ticket;
         self.chosen_at = Instant::now();
         self.log("selection",json!({"ticket":ticket,"id":release.id,"revision":release.revision,"confirmation":offer.needs_consent()}));
-        if offer.needs_consent() {
+        if offer.needs_consent() && retry.is_none() {
             self.view.consent = Some(Consent {
                 ticket,
                 title: release.title.clone(),
@@ -197,7 +236,7 @@ impl Owner {
             jobs::prepare(
                 ticket,
                 offer,
-                None,
+                retry.and_then(Release::terms),
                 self.select.cancel.clone(),
                 self.mail.clone(),
             );
@@ -254,17 +293,18 @@ impl Owner {
                 self.trial = true;
                 self.paused = false;
             }
-            Err(e) => {
-                self.abort();
-                self.problem(&e);
-            }
+            Err(e) => self.failed_start(&e),
         }
     }
     fn commit(&mut self) -> Result<()> {
         let d = self.active.as_mut().ok_or(Error::Cancelled)?;
         d.session.confirm_output(&mut self.profile)?;
+        let opened_ms = d
+            .first_open
+            .map(|t| t.saturating_duration_since(self.chosen_at).as_millis());
         self.trial = false;
         self.previous = None;
+        self.selection = None;
         // The committed session owns its cancellation flag. Future selections
         // must not cancel that session while their resources are being prepared.
         self.select.cancel = Cancel::default();
@@ -278,7 +318,7 @@ impl Owner {
         self.image.restart();
         self.seen_events = 0;
         self.last_save = Instant::now();
-        self.log("output_confirmed",json!({"ticket":self.select.ticket,"id":self.view.last,"elapsed_ms":self.chosen_at.elapsed().as_millis()}));
+        self.log("output_confirmed",json!({"ticket":self.select.ticket,"id":self.view.last,"opened_ms":opened_ms,"elapsed_ms":self.chosen_at.elapsed().as_millis()}));
         self.entries();
         Ok(())
     }
@@ -384,7 +424,7 @@ impl Owner {
         if change_image {
             self.background();
         }
-        if !pending.is_empty() {
+        if !pending.is_empty() && (pending != self.assets || self.view.progress.ready()) {
             self.assets = pending;
             self.prefetch();
         }
@@ -507,6 +547,18 @@ impl Owner {
                 }
             }
             Command::Retry => {
+                if self.view.loading.is_some() || self.view.consent.is_some() {
+                    return Ok(());
+                }
+                if let Some(Selection { mode, release, .. }) = self.selection.take() {
+                    return self.select_release(release.id.clone(), mode, Some(&release));
+                }
+                if self.paused
+                    && self.active.is_some()
+                    && self.view.problem == Some(Problem::Device)
+                {
+                    return self.resume();
+                }
                 self.view.problem = None;
                 if self.index.is_none() || self.view.cached {
                     self.refresh();
@@ -538,24 +590,30 @@ impl Owner {
                 match result {
                     Ok(i) => {
                         self.log("library",json!({"sequence":i.catalog().sequence,"releases":i.catalog().releases.len()}));
-                        if self
-                            .previous
-                            .iter()
-                            .chain(&self.active)
-                            .any(|d| !i.catalog().allows(d.session.package().release()))
+                        // During a trial, only the previous deck has been
+                        // committed. Rejecting its replacement must let that
+                        // deck continue unless it was itself revoked.
+                        let committed = if self.trial {
+                            &self.previous
+                        } else {
+                            &self.active
+                        };
+                        if committed
+                            .as_ref()
+                            .is_some_and(|d| !i.catalog().allows(d.session.package().release()))
                         {
                             self.stop();
                             self.problem(&Error::Incompatible);
-                        } else if self
-                            .chosen
-                            .as_ref()
-                            .is_some_and(|o| !i.catalog().allows(o.release()))
+                        } else if (self.view.loading.is_some() || self.view.consent.is_some())
+                            && let Some(choice) = &self.selection
+                            && let Err(e) =
+                                i.catalog().check_activation(&choice.release, choice.pinned)
                         {
                             self.abort();
-                            self.problem(&Error::Incompatible);
+                            self.problem(&e);
                         }
                         self.index = Some(i);
-                        self.view.cached = false;
+                        self.view.cached = self.store.cached_only();
                         self.entries();
                     }
                     Err(e) => {
@@ -565,14 +623,22 @@ impl Owner {
                 }
             }
             Message::Ready(ticket, r) => self.prepared(ticket, r),
-            Message::Download(ticket, p) if ticket == self.fetch.ticket => {
+            Message::Download {
+                ticket,
+                progress: p,
+                attempt,
+                problem,
+            } if ticket == self.fetch.ticket => {
                 self.view.progress = p;
+                if self.view.problem.is_none() && self.view.loading.is_none() && !self.trial {
+                    self.view.problem = problem;
+                }
                 if p.done == p.total {
                     let stats = self.store.stats();
                     self.log(
                         "prepared_resources",
                         json!({"missing":p.missing,"total":p.total,"library":stats.library,
-                        "objects":stats.external,"bytes":stats.bytes}),
+                        "objects":stats.external,"bytes":stats.bytes,"attempt":attempt,"problem":problem.map(|p|format!("{p:?}"))}),
                     );
                 }
                 self.dirty = true;
@@ -612,7 +678,7 @@ impl Owner {
                 Ok(result) => result.flatten(),
                 Err(e) => {
                     if self.trial {
-                        self.abort();
+                        self.failed_start(&e);
                     } else {
                         if let Some(d) = &mut self.active {
                             d.flush();
@@ -622,8 +688,8 @@ impl Owner {
                         } else {
                             self.stop();
                         }
+                        self.problem(&e);
                     }
-                    self.problem(&e);
                     Some(Duration::ZERO)
                 }
             };
@@ -631,8 +697,7 @@ impl Owner {
                 && self.active.as_ref().is_some_and(Deck::pumped)
                 && let Err(e) = self.commit()
             {
-                self.abort();
-                self.problem(&e);
+                self.failed_start(&e);
                 continue;
             }
             if !self.trial {

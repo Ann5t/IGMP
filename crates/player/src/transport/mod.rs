@@ -77,6 +77,7 @@ pub enum Problem {
     Integrity,
     Missing,
     Incompatible,
+    Changed,
     Device,
     Storage,
     Program,
@@ -85,6 +86,7 @@ impl From<&Error> for Problem {
     fn from(e: &Error) -> Self {
         match e {
             Error::Network => Self::Network,
+            Error::Changed => Self::Changed,
             Error::Integrity | Error::Format(_) => Self::Integrity,
             Error::Missing => Self::Missing,
             Error::Incompatible | Error::Save => Self::Incompatible,
@@ -148,7 +150,12 @@ enum Message {
     Command(Command),
     Index(Result<Index>),
     Ready(u64, Result<Box<Session>>),
-    Download(u64, Progress),
+    Download {
+        ticket: u64,
+        progress: Progress,
+        attempt: usize,
+        problem: Option<Problem>,
+    },
     Image(u64, Option<PathBuf>),
 }
 #[derive(Clone)]

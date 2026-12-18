@@ -12,7 +12,7 @@ use std::{
 
 pub const RATE: u32 = 48000;
 pub(crate) const BLOCK: usize = 2400;
-const BUFFERS: usize = 4;
+pub(crate) const BUFFERS: usize = 4;
 
 pub trait Stream {
     fn pause(&self) -> Result<()>;

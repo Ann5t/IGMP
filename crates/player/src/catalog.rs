@@ -213,6 +213,18 @@ impl Catalog {
     pub fn allows(&self, r: &Release) -> bool {
         r.supported() && !self.revoked.contains(&r.manifest.sha256)
     }
+    /// An installed slot may outlive discovery. A receipt authenticates the
+    /// entire catalog, so possessing one cannot authorize new installs of
+    /// other releases that have since disappeared from the catalog.
+    pub(crate) fn check_activation(&self, release: &Release, pinned: bool) -> Result<()> {
+        if !self.allows(release) {
+            return Err(Error::Incompatible);
+        }
+        if !pinned && !self.releases.contains(release) {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
     pub fn latest(&self, id: &str) -> Option<&Release> {
         self.releases
             .iter()
@@ -244,6 +256,7 @@ pub enum Source {
     /// User-selected local raw loop or encoded clip. No relative paths.
     Import { name: String },
     /// Local, user-supplied music in this pack's private directory.
+    #[serde(deserialize_with = "igmp_protocol::empty_payload")]
     Folder,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

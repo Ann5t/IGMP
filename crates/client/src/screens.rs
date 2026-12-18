@@ -156,6 +156,33 @@ fn four_layouts_use_the_same_touch_targets() {
         };
         click(center + 48., confirm_y);
         assert_eq!(confirmations.get(), count + 1, "consent visible at {width}");
+        // A saved revision can be newer than the active one after a rollback.
+        // Both operations stay reachable, including on a short landscape phone.
+        let chosen = Rc::new(Cell::new(None));
+        let selected = chosen.clone();
+        v.on_choose(move |row, operation| selected.set(Some((row, operation))));
+        let mut available = base.clone();
+        available.items[0].installed = true;
+        available.items[0].update = true;
+        available.items[0].rollback = true;
+        for (kind, caption) in [(1, "update"), (2, "restore")] {
+            available.zh = kind == 2;
+            apply(&v, None, &available);
+            v.set_confirm_name(title.get(available.zh).into());
+            v.set_confirm_row(0);
+            v.set_confirm_kind(kind);
+            capture(&window, caption, width, height);
+            click(center + 48., confirm_y);
+            assert_eq!(chosen.take(), Some((0, kind)), "{caption} at {width}");
+            assert_eq!(v.get_confirm_kind(), 0);
+        }
+        v.set_confirm_kind(2);
+        let mut refreshed = available.clone();
+        refreshed.catalog_sequence += 1;
+        refreshed.items.swap(0, 1);
+        apply(&v, Some(&available), &refreshed);
+        assert_eq!(v.get_confirm_kind(), 0);
+        assert_eq!(chosen.get(), None);
         for (i, a) in art.iter().enumerate() {
             let entry = &base.items[i];
             let options = a.as_ref().map(|a| a.2.clone()).unwrap_or_else(|| {

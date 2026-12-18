@@ -22,3 +22,4 @@ thiserror = "2"
 [dev-dependencies]
 wat = "1"
 tempfile = "3"
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }

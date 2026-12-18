@@ -266,9 +266,13 @@ fn message(problem: Problem, zh: bool, cached: bool) -> &'static str {
             "校验失败，已保留原文件。",
         ),
         Incompatible => ("An update to IGMP is required.", "此声景需要更新 IGMP。"),
+        Changed => (
+            "This version changed. Select it again in the library.",
+            "声景版本有变化，请在声景库重新选择。",
+        ),
         Device => (
-            "Check the audio output, then press play.",
-            "请检查音频输出，再点播放。",
+            "Check the audio output, then retry.",
+            "请检查音频输出后重试。",
         ),
         Storage => (
             "Check storage and file access.",

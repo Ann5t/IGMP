@@ -2,7 +2,7 @@
 //! belong on a preparation worker. There is no networking in the guest ABI.
 use crate::{
     Error, Result,
-    catalog::{Blob, CATALOG_LIMIT, Catalog, hash, unhex, valid_hash},
+    catalog::{Blob, CATALOG_LIMIT, Catalog, Release, hash, unhex, valid_hash},
 };
 use sha1::{Digest, Sha1};
 use std::{
@@ -11,20 +11,41 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime},
 };
 
+mod download;
+
+#[derive(Default)]
+struct Signal {
+    cancelled: AtomicBool,
+    gate: Mutex<()>,
+    wake: Condvar,
+}
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<Signal>);
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        let _guard = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.0.cancelled.store(true, Ordering::Release);
+        self.0.wake.notify_all();
+    }
+    /// Only preparation workers sleep here. Switching or stopping wakes
+    /// them immediately, including during a long delay between retries.
+    pub(crate) fn wait(&self, delay: Duration) -> Result<()> {
+        let guard = self.0.gate.lock().map_err(|_| Error::Cancelled)?;
+        let _wait = self
+            .0
+            .wake
+            .wait_timeout_while(guard, delay, |_| self.check().is_ok())
+            .map_err(|_| Error::Cancelled)?;
+        self.check()
     }
     pub fn check(&self) -> Result<()> {
-        if self.0.load(Ordering::Acquire) {
+        if self.0.cancelled.load(Ordering::Acquire) {
             Err(Error::Cancelled)
         } else {
             Ok(())
@@ -69,6 +90,7 @@ struct Inner {
     http: ureq::Agent,
     verified: Mutex<BTreeMap<PathBuf, (SystemTime, u64, String)>>,
     refresh: Mutex<()>,
+    active: download::Transfers,
     transfers: AtomicU64,
     external: AtomicU64,
     downloaded: AtomicU64,
@@ -123,6 +145,15 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn write_atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
+    stage(path, |file| {
+        write(file)?;
+        Ok(path)
+    })
+}
+
+// Write to a unique sibling first. Even racing requests cannot publish
+// another writer's interrupted transfer under the final, verified name.
+fn stage<'a>(path: &'a Path, write: impl FnOnce(&mut fs::File) -> Result<&'a Path>) -> Result<()> {
     static ID: AtomicU64 = AtomicU64::new(0);
     let dir = path
         .parent()
@@ -141,10 +172,10 @@ fn write_atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) ->
         }
     };
     let result = (|| {
-        write(&mut f)?;
+        let destination = write(&mut f)?;
         f.sync_all()?;
         drop(f);
-        Ok(fs::rename(&temp, path)?)
+        Ok(fs::rename(&temp, destination)?)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
@@ -225,6 +256,7 @@ impl Store {
             .https_only(true)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_per_read(Some(Duration::from_secs(8)))
             .timeout_global(Some(Duration::from_secs(25)))
             .build()
             .new_agent();
@@ -234,6 +266,7 @@ impl Store {
             http,
             verified: Mutex::default(),
             refresh: Mutex::new(()),
+            active: download::Transfers::default(),
             transfers: 0.into(),
             external: 0.into(),
             downloaded: 0.into(),
@@ -275,7 +308,11 @@ impl Store {
                 self.get(&format!("{base}/{relative}"), cancel)?.as_reader(),
                 limit,
                 cancel,
-            )?,
+            )
+            .map_err(|e| match e {
+                Error::Io(_) => Error::Network,
+                other => other,
+            })?,
         };
         self.0
             .downloaded
@@ -295,7 +332,17 @@ impl Store {
             CATALOG_LIMIT,
         )?)
     }
+    pub(crate) fn cached_only(&self) -> bool {
+        self.config().offline && matches!(self.config().address, Address::Https(_))
+    }
     pub fn refresh(&self, cancel: &Cancel) -> Result<Index> {
+        cancel.check()?;
+        if self.cached_only() {
+            return self.cached().map_err(|e| match e {
+                Error::Io(ref e) if e.kind() == io::ErrorKind::NotFound => Error::Missing,
+                other => other,
+            });
+        }
         let _lock = self.0.refresh.lock().map_err(|_| Error::Cancelled)?;
         let bytes = self.library_bytes("catalog.json", CATALOG_LIMIT, cancel)?;
         let index = self.parse(&bytes)?;
@@ -333,17 +380,26 @@ impl Store {
         atomic(&self.root().join("catalog.json"), &bytes)?;
         Ok(index)
     }
-    pub(crate) fn remember(&self, index: &Index) -> Result<()> {
-        let path = self.root().join("receipts").join(&index.receipt);
-        if self.receipt(&index.receipt).is_ok() {
-            return Ok(());
-        }
+    pub(crate) fn remember(
+        &self,
+        reviewed: &Index,
+        release: &Release,
+        pinned: bool,
+    ) -> Result<Index> {
+        // Read one signed snapshot. An unrelated refresh may finish while the
+        // user is reading a notice. Keep an existing installation receipt, or
+        // bind a new one only when it still contains the exact same release.
         let data = read_file(&self.root().join("catalog.json"), CATALOG_LIMIT)?;
-        if hash(&data) != index.receipt {
-            return Err(Error::Cancelled);
+        let current = self.parse(&data)?;
+        current.catalog.check_activation(release, pinned)?;
+        if self.receipt(&reviewed.receipt).is_ok() {
+            return Ok(reviewed.clone());
         }
-        atomic(&path, &data)?;
-        Ok(())
+        if !current.catalog.releases.contains(release) {
+            return Err(Error::Changed);
+        }
+        atomic(&self.root().join("receipts").join(&current.receipt), &data)?;
+        Ok(current)
     }
     pub(crate) fn receipt(&self, id: &str) -> Result<Index> {
         if !valid_hash(id, 64) {
@@ -404,6 +460,10 @@ impl Store {
             Ok(())
         })?;
         self.0.downloaded.fetch_add(size, Ordering::Relaxed);
+        self.remember_verified(path, digest, size);
+        Ok(())
+    }
+    fn remember_verified(&self, path: &Path, digest: &str, size: u64) {
         if let Ok(updated) = path.metadata().and_then(|m| m.modified()) {
             self.0
                 .verified
@@ -411,7 +471,6 @@ impl Store {
                 .unwrap()
                 .insert(path.to_owned(), (updated, size, digest.to_owned()));
         }
-        Ok(())
     }
     pub(crate) fn blob(&self, b: &Blob, fetch: bool, cancel: &Cancel) -> Result<PathBuf> {
         if !b.valid(64 * 1024 * 1024) {
@@ -424,7 +483,13 @@ impl Store {
         if !fetch {
             return Err(Error::Missing);
         }
-        cancel.check()?;
+        if self.cached_only() {
+            return Err(Error::Missing);
+        }
+        let _lease = self.0.active.acquire(&b.sha256, cancel)?;
+        if self.verified(&target, &b.sha256, b.size, cancel)? {
+            return Ok(target);
+        }
         self.0.transfers.fetch_add(1, Ordering::Relaxed);
         let relative = format!("blobs/{}", b.sha256);
         match &self.config().address {
@@ -435,9 +500,9 @@ impl Store {
                 b.size,
                 cancel,
             )?,
-            Address::Https(base) => self.receive(
+            Address::Https(base) => self.download(
                 &target,
-                self.get(&format!("{base}/{relative}"), cancel)?.as_reader(),
+                &format!("{base}/{relative}"),
                 &b.sha256,
                 b.size,
                 cancel,
@@ -473,9 +538,12 @@ impl Store {
         if !fetch || self.config().offline {
             return Err(Error::Missing);
         }
+        let _lease = self.0.active.acquire(id, cancel)?;
+        if self.verified(&path, id, size, cancel)? {
+            return Ok(path);
+        }
         self.0.external.fetch_add(1, Ordering::Relaxed);
-        let mut response = self.get(&format!("{origin}/{part}/{id}"), cancel)?;
-        self.receive(&path, response.as_reader(), id, size, cancel)?;
+        self.download(&path, &format!("{origin}/{part}/{id}"), id, size, cancel)?;
         Ok(path)
     }
 }
@@ -558,3 +626,6 @@ mod tests {
         assert_eq!(fs::read(ready).unwrap(), b"valid");
     }
 }
+
+#[cfg(test)]
+mod network_tests;

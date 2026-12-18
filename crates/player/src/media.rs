@@ -288,6 +288,7 @@ impl Request<'_> {
         let mut clips = Vec::new();
         let mut chosen = None;
         let mut tried_remote = false;
+        let mut opening_error = None;
         let mut attempts = 0;
         'sources: for fetch in [false, true] {
             if fetch && (!initial || chosen.is_some()) {
@@ -310,8 +311,18 @@ impl Request<'_> {
                 if chosen.is_some() && asset.format != Format::Encoded {
                     break;
                 }
-                let Ok(path) = package.resolve(&c.asset, fetch, cancel) else {
-                    continue;
+                let path = match package.resolve(&c.asset, fetch, cancel) {
+                    Ok(path) => path,
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(Error::Missing) => continue,
+                    Err(e) => {
+                        // Keep looking for playable alternatives. On the first
+                        // track, report the actual failure only if none worked.
+                        if initial {
+                            opening_error.get_or_insert(e);
+                        }
+                        continue;
+                    }
                 };
                 attempts += 1;
                 let title = asset.title.clone();
@@ -344,7 +355,7 @@ impl Request<'_> {
                 title,
             });
         }
-        Err(Error::Missing)
+        Err(opening_error.unwrap_or(Error::Missing))
     }
     fn open(&self, path: &Path, fmt: Format, c: &Choice) -> Result<(Pcm, f32)> {
         let repeat = self.mode == Mode::Loop;

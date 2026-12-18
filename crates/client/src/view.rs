@@ -142,6 +142,9 @@ slint::slint! {
         property<length> edge:bottom-safe+(root.height<400px ? 10px : root.height>root.width ? min(64px, root.height*0.07) : 24px);
         property<bool> home:panel==0 && accepted && terms=="" && !dim;
         property<bool> dialog:page==5 || page==6;
+        // Cancel stays pinned at the bottom. Drop the duplicate back row
+        // when it would leave less than a few lines for the actual notice.
+        property<bool> compact-dialog:dialog && root.height - top-safe - bottom-safe < 220px;
         property<int> page:terms!="" ? 5 : confirm-kind>0 ? 6 : panel==0 && !accepted ? 1 : panel;
         property<bool> tall-panel:root.height>560px;
         property<length> inset:root.width<365px ? 14px : root.width<700px ? 20px : 30px;
@@ -239,14 +242,14 @@ slint::slint! {
                     padding-left:root.inset;padding-right:root.inset;
                     padding-top:root.top-safe+(root.tall-panel?22px:6px);
                     padding-bottom:root.bottom-safe+8px;spacing:root.tall-panel?12px:5px;
-                    HorizontalLayout {
+                    if !root.compact-dialog:HorizontalLayout {
                         height:50px;spacing:8px;
                         Text{
                             text:root.page==1 ? (root.zh?"声景库":"Soundscapes") :
                                 root.page==2 ? (root.zh?"设置":"Settings") :
                                 root.page==3 ? (root.zh?"音量":"Volume") :
                                 root.page==5 ? (root.zh?"使用说明":"Before you play") :
-                                root.page==6 ? (root.confirm-kind==2?(root.zh?"恢复上一版":"Restore version"):(root.zh?"更新声景":"Update soundscape")) :
+                                root.page==6 ? (root.confirm-kind==2?(root.zh?"恢复备份":"Restore backup"):(root.zh?"更新声景":"Update soundscape")) :
                                 root.page==7 ? "GPL-3.0" : (root.zh?"关于 IGMP":"About IGMP");
                             font-size:root.width<350px?20px:24px;font-weight:600;vertical-alignment:center;color:#fff2d5;overflow:elide;
                         }
@@ -307,7 +310,7 @@ slint::slint! {
                                     if p.upgrade || p.rollback:HorizontalLayout{
                                         spacing:8px;
                                         if p.upgrade:Control {label:root.zh?"更新":"Update";tapped=>{root.confirm-kind=1;root.confirm-row=i;root.confirm-name=p.name;}}
-                                        if p.rollback:Control {label:root.zh?"恢复上一版":"Restore";tapped=>{root.confirm-kind=2;root.confirm-row=i;root.confirm-name=p.name;}}
+                                        if p.rollback:Control {label:root.zh?"恢复备份":"Restore";tapped=>{root.confirm-kind=2;root.confirm-row=i;root.confirm-name=p.name;}}
                                     }
                                 }
                                 if root.packs.length>0:Text{
@@ -362,15 +365,21 @@ slint::slint! {
                             }
                             if root.page==7:Text{text:root.license;wrap:word-wrap;color:#e0e7d7;font-size:14px;}
                             if root.page==5:VerticalLayout{
-                                spacing:14px;
+                                spacing:root.compact-dialog ? 4px : 14px;
                                 Text{text:root.terms-title;wrap:word-wrap;color:#f4d098;font-size:18px;}
                                 Text{text:root.terms;wrap:word-wrap;color:#f9f0dd;font-size:16px;}
                                 for url[i] in root.links:Control {label:url;link:true;tapped=>{root.link(i);}}
                             }
                             if root.page==6:VerticalLayout{
-                                spacing:14px;
+                                spacing:root.compact-dialog ? 4px : 14px;
                                 Text{text:root.confirm-name;wrap:word-wrap;color:#f4d098;font-size:18px;}
-                                Text{text:root.zh?"切换成功后会从新一段播放开始。准备失败时保留当前版本。":"A successful switch starts a new session. If preparation fails, your current version stays available.";wrap:word-wrap;color:#f9f0dd;}
+                                Text{
+                                    text:root.confirm-kind==2
+                                        ? (root.zh?"恢复上次切换前的版本、设置和存档。":"Return to the version, settings and saved progress you had before the last switch.")
+                                        : (root.zh?"安装可用的最新版本，保留兼容的设置和进度。":"Install the latest available version and keep compatible settings and progress.");
+                                    wrap:word-wrap;color:#f9f0dd;
+                                }
+                                Text{text:root.zh?"准备失败时会保留当前版本。":"If setup fails, this version stays.";wrap:word-wrap;color:#bfd1c6;font-size:15px;}
                             }
                         }
                     }

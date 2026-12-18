@@ -1,5 +1,5 @@
 use igmp_player::{
-    catalog::{Blob, Catalog, Envelope, Notice, Release, hash, hex},
+    catalog::{Blob, Catalog, Notice, Release, hash, hex},
     store::{Address, Cancel, Config, Index, Store},
 };
 use igmp_protocol::Text;
@@ -78,10 +78,13 @@ impl Lab {
             revoked,
         })
         .unwrap();
+        self.publish_body(body);
+    }
+    pub fn publish_body(&self, body: String) {
         let signature = hex(self.key.sign(body.as_bytes()).as_ref());
         fs::write(
             self.temp.path().join("origin/catalog.json"),
-            serde_json::to_vec(&Envelope { body, signature }).unwrap(),
+            serde_json::to_vec(&json!({"body":body,"signature":signature})).unwrap(),
         )
         .unwrap();
     }

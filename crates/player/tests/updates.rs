@@ -181,3 +181,138 @@ fn refuse_replays_signature_changes_and_content_substitution() {
     assert!(lab.store.refresh(&Cancel::default()).is_err());
     assert_eq!(i.catalog(), lab.store.cached().unwrap().catalog());
 }
+
+#[test]
+fn v1_folder_sources_cannot_silently_accept_paths() {
+    use igmp_player::catalog::Source;
+    assert!(matches!(
+        serde_json::from_str::<Source>(r#"{"type":"folder"}"#),
+        Ok(Source::Folder)
+    ));
+    assert!(serde_json::from_str::<Source>(r#"{"type":"folder","path":"outside"}"#).is_err());
+}
+
+/// An independent, hand-written ABI-1 guest and schema-1 catalog. A changed
+/// publisher cannot silently regenerate both sides of this compatibility test.
+#[test]
+fn old_wire_pack_still_renders_when_newer_releases_need_unknown_features_or_api() {
+    use igmp_player::catalog::CAPABILITIES;
+    use serde_json::json;
+
+    for feature in [
+        "playlist-1",
+        "wasm-1",
+        "motion-1",
+        "bed-1",
+        "loops-1",
+        "frames-1",
+        "art-1",
+        "attribution-1",
+        "imports-1",
+        "objects-1",
+    ] {
+        assert!(
+            CAPABILITIES.contains(&feature),
+            "removed API-1 capability {feature}"
+        );
+    }
+    let reply=br#"{"batches":[{"at_frame":0,"actions":[{"op":"play","lane":"tone","choices":[{"asset":"test","gain":1.0}],"mode":"track","bus":"music","offset_frames":0,"fade_frames":0,"speed":1.0,"balance":[1.0,1.0]}]}]}"#;
+    let data = reply
+        .iter()
+        .map(|c| format!("\\{c:02x}"))
+        .collect::<String>();
+    let span = (16_u64 << 32) | reply.len() as u64;
+    let legacy = wat::parse_str(format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 16) "{data}")
+        (func (export "igmp_input") (param i32) (result i32) i32.const 4096)
+        (func (export "igmp_step") (result i64)
+            i32.const 4096 i32.load8_u i32.const 123 i32.ne if unreachable end
+            i64.const {span}))"#
+    ))
+    .unwrap();
+    let lab = Lab::new();
+    let module = lab.blob(&legacy);
+    let audio = lab.blob(&1024_i16.to_le_bytes().repeat(2048));
+    let manifest = lab.blob(
+        &serde_json::to_vec(&json!({
+            "id":"classic","revision":1,"save_version":0,
+            "program":{"type":"wasm","file":{"sha256":module.sha256,"size":module.size}},
+            "assets":{"test":{"format":"pcm","source":{"type":"library",
+                "file":{"sha256":audio.sha256,"size":audio.size}}}},
+            "next":{"en":"Next","zh":"下一首"}
+        }))
+        .unwrap(),
+    );
+    let old = json!({"id":"classic","revision":1,"api":1,"required":["wasm-1","frames-1"],
+        "optional":["future-visual-2"],"title":{"en":"Classic","zh":"经典"},
+        "manifest":{"sha256":manifest.sha256,"size":manifest.size},"download_bytes":audio.size});
+    let mut needs_newer = old.clone();
+    needs_newer["revision"] = 2.into();
+    needs_newer["required"] = json!(["future-audio-2"]);
+    needs_newer["manifest"]["sha256"] = "a".repeat(64).into();
+    let mut next_api = old.clone();
+    next_api["revision"] = 3.into();
+    next_api["api"] = 2.into();
+    next_api["manifest"]["sha256"] = "b".repeat(64).into();
+    lab.publish_body(
+        json!({"schema":1,"sequence":1,"releases":[next_api,old,needs_newer]}).to_string(),
+    );
+    let cancel = Cancel::default();
+    let index = lab.store.refresh(&cancel).unwrap();
+    let offer = lab
+        .store
+        .offer(&index, &Profile::default(), "classic", Target::Play)
+        .unwrap();
+    assert_eq!(offer.release().revision, 1);
+    let package = offer.prepare(None, &cancel).unwrap();
+    let mut session = Session::open(package, 42, 48000, cancel).unwrap();
+    let mut samples = Vec::new();
+    assert_eq!(session.render(480, &mut samples).unwrap(), 480);
+    assert_eq!(samples.len(), 960);
+    assert!(samples.iter().all(|v| v.is_finite() && *v > 0.));
+    assert_eq!(lab.store.stats().library, 4);
+}
+
+#[test]
+fn delisting_prevents_a_late_first_commit_but_keeps_an_installed_slot_playable() {
+    let lab = Lab::new();
+    let before = lab.index(
+        1,
+        vec![lab.release("river", 1, 0), lab.release("lake", 1, 0)],
+    );
+    let mut profile = Profile::default();
+    let render = |index, profile: &Profile, id| {
+        let pack = lab
+            .store
+            .offer(index, profile, id, Target::Play)
+            .unwrap()
+            .prepare(None, &Cancel::default())
+            .unwrap();
+        let mut session = Session::open(pack, 1, 24000, Cancel::default()).unwrap();
+        let mut frames = Vec::new();
+        session.render(2400, &mut frames).unwrap();
+        assert!(frames[0] > 0.);
+        session
+    };
+    render(&before, &profile, "river")
+        .confirm_output(&mut profile)
+        .unwrap();
+    let mut unconfirmed = render(&before, &profile, "lake");
+    let saved = fs::read(lab.store.root().join("profile.json")).unwrap();
+    let after = lab.index(2, vec![lab.release("sun", 1, 0)]);
+    assert!(matches!(
+        unconfirmed.confirm_output(&mut profile),
+        Err(Error::Changed)
+    ));
+    assert_eq!(
+        fs::read(lab.store.root().join("profile.json")).unwrap(),
+        saved
+    );
+    assert!(!profile.installed.contains_key("lake"));
+    render(&after, &profile, "river")
+        .confirm_output(&mut profile)
+        .unwrap();
+    assert_eq!(profile.active.as_deref(), Some("river"));
+}

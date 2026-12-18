@@ -69,7 +69,17 @@ impl Logic {
                     bed: None,
                 }],
             }],
-            prepare: vec![tracks[*cursor].clone()],
+            // A playlist describes the entire offline set, even when a
+            // contributor supplies no preload hints. Fetch in playback order.
+            prepare: if matches!(input.event, Event::Open { .. }) {
+                tracks[*cursor..]
+                    .iter()
+                    .chain(&tracks[..*cursor])
+                    .cloned()
+                    .collect()
+            } else {
+                vec![]
+            },
             display: Some(Display {
                 title: Text::default(),
                 detail: Text::default(),
@@ -118,7 +128,10 @@ pub struct Session {
     state: Option<String>,
     display: Display,
     settings: Settings,
+    // Keep the current set across Unavailable events. A single missing
+    // voice must not discard unrelated files from the offline status.
     prefetch: Vec<String>,
+    prefetch_pending: bool,
     committed: bool,
     metrics: Metrics,
 }
@@ -155,6 +168,7 @@ impl Session {
             },
             settings: settings.clone(),
             prefetch: vec![],
+            prefetch_pending: false,
             committed: false,
             metrics: Metrics::default(),
             package,
@@ -206,7 +220,11 @@ impl Session {
         std::mem::take(&mut self.mixer.started)
     }
     pub fn take_prefetch(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.prefetch)
+        if std::mem::take(&mut self.prefetch_pending) {
+            self.prefetch.clone()
+        } else {
+            vec![]
+        }
     }
     pub fn display(&self) -> Display {
         let mut display = self.display.clone();
@@ -330,6 +348,7 @@ impl Session {
                 let mut lanes = vec![];
                 for a in plan.batches.iter().flat_map(|b| &b.actions) {
                     if let Action::Play { lane, choices, .. } = a {
+                        self.prefetch_pending = true;
                         lanes.push(lane.clone());
                         for c in choices.iter().take(1).chain(choices.last()) {
                             if !self.prefetch.contains(&c.asset) {
@@ -353,6 +372,7 @@ impl Session {
         }
         if initial || !plan.prepare.is_empty() {
             let mut ids = BTreeSet::new();
+            self.prefetch_pending = true;
             self.prefetch = plan
                 .prepare
                 .into_iter()
