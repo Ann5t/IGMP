@@ -48,12 +48,14 @@ pub enum Event {
         settings: Settings,
         state: Option<String>,
     },
+    #[serde(deserialize_with = "empty_payload")]
     Wake,
     /// A synchronized transaction could not be staged. Previous voices remain
     /// active. The guest can prefetch and schedule another attempt later.
     Unavailable {
         lanes: Vec<String>,
     },
+    #[serde(deserialize_with = "empty_payload")]
     Next,
     Ended {
         lane: String,
@@ -61,7 +63,18 @@ pub enum Event {
     Change {
         settings: Settings,
     },
+    #[serde(deserialize_with = "empty_payload")]
     Checkpoint,
+}
+
+// Internally tagged unit variants otherwise discard extra map entries,
+// even when their enum is marked deny_unknown_fields.
+#[doc(hidden)]
+pub fn empty_payload<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(d).map(|_| ())
 }
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
