@@ -4,6 +4,7 @@ The catalog directory must already have been prepared from reviewed sources.
 Only a path and the verification key are compiled into this local build.
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -32,7 +33,11 @@ def main():
     ext = ".exe" if os.name == "nt" else ""
     dest = ROOT / "out" / ("IGMP-preview" + ext)
     dest.parent.mkdir(exist_ok=True)
-    target = ROOT / os.environ.get("CARGO_TARGET_DIR", "target")
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"],
+        env=env, cwd=ROOT,
+    )
+    target = Path(json.loads(metadata)["target_directory"])
     shutil.copy2(target / "release" / ("igmp" + ext), dest)
     print(f"Private listening preview: {dest}")
 

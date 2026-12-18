@@ -24,7 +24,10 @@ $apk = "out/igmp-$flavor.apk"
 $src = "platforms/mobile"
 Push-Location -LiteralPath $root
 try {
-    $dir = 'target/mobile-' + [guid]::NewGuid()
+    $metadata = cargo metadata --format-version 1 --no-deps --locked --offline | ConvertFrom-Json -AsHashtable
+    $cargoOutput = $metadata.target_directory
+    if (!$cargoOutput) { throw 'Missing Cargo output directory' }
+    $dir = Join-Path $cargoOutput ('mobile-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Force "$dir/classes", 'out' | Out-Null
     aapt2 link -I $jar --manifest "$src/AndroidManifest.xml" --version-code $Code --version-name "0.1.$Code-$flavor" -o "$dir/base.apk"
     $files = (Get-ChildItem "$src/java" -Recurse -Filter '*.java').FullName
@@ -44,7 +47,7 @@ try {
         [Environment]::SetEnvironmentVariable("AR_$name","$llvm/llvm-ar.exe")
         cargo build --locked --release --target $t -p igmp-mobile -j 4
         New-Item -ItemType Directory "$dir/lib/$abi" | Out-Null
-        Copy-Item -LiteralPath "target/$t/release/libigmp_mobile.so" -Destination "$dir/lib/$abi/"
+        Copy-Item -LiteralPath "$cargoOutput/$t/release/libigmp_mobile.so" -Destination "$dir/lib/$abi/"
         & "$llvm/llvm-strip.exe" --strip-unneeded "$dir/lib/$abi/libigmp_mobile.so"
     }
     Push-Location $dir
