@@ -1,0 +1,75 @@
+import "lake.ttf";
+
+component Still inherits Image {
+    in property<int> scene;
+    property<bool> tall: self.width < self.height * 1.22;
+    image-fit: cover;
+    source: scene == 6 ? (tall ? @image-url("remix-tall.png") : @image-url("remix.png")) :
+            scene == 5 ? (tall ? @image-url("storm-tall.png") : @image-url("storm.png")) :
+            scene == 4 ? (tall ? @image-url("rain-tall.png") : @image-url("rain.png")) :
+            scene == 3 ? (tall ? @image-url("dawn-tall.png") : @image-url("dawn.png")) :
+            scene == 2 ? (tall ? @image-url("night-tall.png") : @image-url("night.png")) :
+            scene == 0 ? (tall ? @image-url("noon-tall.png") : @image-url("noon.png")) :
+                         (tall ? @image-url("lake-tall.png") : @image-url("lake.png"));
+}
+
+export component Backdrop inherits Rectangle {
+    in property<int> scene;
+    in property<bool> night-rain;
+    in property<bool> instant;
+    private property<int> current: -1;
+    private property<int> previous: -1;
+    private property<float> veil: 0;
+    // Only keep the outgoing layer during a change of light.
+    changed scene => {
+        previous = instant ? -1 : current;
+        current = scene;
+        if (previous >= 0) {
+            veil = 1;
+
+        }
+    }
+    changed instant => {
+        if (instant) { previous = -1; }
+    }
+    fade := Timer {
+        running: root.previous >= 0 && !root.instant;
+        interval: 65ms;
+        triggered => {
+            root.veil = max(0, root.veil - 0.1);
+            if (root.veil < 0.01) {
+
+                root.previous = -1;
+            }
+        }
+    }
+    Still {x:0px; y:0px; width:root.width; height:root.height; scene:root.scene;}
+    if previous >= 0 && !instant: Still {
+        x:0px; y:0px; width:root.width; height:root.height;
+        scene:root.previous;
+        opacity:root.veil;
+    }
+    if night-rain: Rectangle {background:#07133165;}
+    Rectangle {background:@linear-gradient(180deg,#00000000 48%,#080810ad);}
+}
+
+export component Mark inherits Rectangle {
+    in property<int> scene;
+    width:32px; height:32px;
+    if scene == 1 || scene == 3: Rectangle {
+        Rectangle{x:6px;y:6px;width:20px;height:12px;background:#ffb533;}
+        Rectangle{x:10px;y:3px;width:12px;height:4px;background:#ffe378;}
+        Rectangle{x:3px;y:12px;width:26px;height:6px;background:#ff9329;}
+        Rectangle{x:1px;y:20px;width:30px;height:3px;background:root.scene == 1 ? #ff6626 : #ffafa0;}
+        Rectangle{x:8px;y:26px;width:16px;height:2px;background:#ff9927;}
+    }
+    if scene != 1 && scene != 3: Path {
+        width:26px;height:26px;x:3px;y:3px;
+        fill:root.scene == 0 ? #ffe067 : root.scene == 6 ? #fc96ca : #c2edff;
+        commands: root.scene == 0 ? "M6 0H8V2H6ZM6 12H8V14H6ZM0 6H2V8H0ZM12 6H14V8H12ZM4 3H10V4H11V10H10V11H4V10H3V4H4Z" :
+                  root.scene == 2 ? "M4 0H8V2H6V7H8V9H13V11H11V13H4V11H2V9H0V4H2V2H4Z" :
+                  root.scene == 6 ? "M1 4H3V11H1ZM5 0H7V14H5ZM9 3H11V12H9ZM13 6H15V9H13Z" :
+                  root.scene == 5 ? "M5 0H12L7 6H11L2 16L5 9H1Z" :
+                  "M3 2H5V0H10V2H12V4H14V8H0V4H3ZM2 10H4V13H2ZM6 11H8V14H6ZM10 10H12V13H10Z";
+    }
+}

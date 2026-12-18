@@ -1,0 +1,10 @@
+[workspace]
+[package]
+license = "GPL-3.0-only"
+name="igmp-meter"
+version="0.1.0"
+edition="2024"
+[dependencies]
+windows={version="0.62.2",features=["Win32_Media_Audio_Endpoints","Win32_System_Com_StructuredStorage","Win32_System_Variant","Win32_System_Com","Win32_Foundation"]}
+[profile.dev]
+debug=0

@@ -1,0 +1,110 @@
+{
+  "windows_wait_continue": {
+    "samples": 115,
+    "seconds": 1144.25,
+    "cpu_seconds": 0.015625,
+    "percent_one_core": 0.00137,
+    "min_mib": 13.531,
+    "max_mib": 13.777
+  },
+  "windows_wait_pause": {
+    "samples": 115,
+    "seconds": 1144.24,
+    "cpu_seconds": 0.015625,
+    "percent_one_core": 0.00137,
+    "min_mib": 13.43,
+    "max_mib": 13.676
+  },
+  "windows_quick": {
+    "samples": 45,
+    "seconds": 23.41,
+    "cpu_seconds": 0.125,
+    "percent_one_core": 0.53394,
+    "min_mib": 17.371,
+    "max_mib": 26.535
+  },
+  "windows_quick_meter": {
+    "samples": 222,
+    "signal_groups": [
+      {
+        "first_ms": 448,
+        "last_ms": 6514,
+        "peak": 0.089876
+      },
+      {
+        "first_ms": 17127,
+        "last_ms": 23103,
+        "peak": 0.088989
+      }
+    ]
+  },
+  "windows_pause": {
+    "samples": 198,
+    "seconds": 104.61,
+    "cpu_seconds": 0.046875,
+    "percent_one_core": 0.04481,
+    "min_mib": 12.055,
+    "max_mib": 16.23
+  },
+  "windows_pause_meter": {
+    "samples": 1006,
+    "signal_groups": [
+      {
+        "first_ms": 415,
+        "last_ms": 6363,
+        "peak": 0.089876
+      }
+    ]
+  },
+  "windows_long_meter": {
+    "samples": 182,
+    "signal_groups": [
+      {
+        "first_ms": 12726,
+        "last_ms": 18742,
+        "peak": 0.088989
+      }
+    ]
+  },
+  "android_sleep": {
+    "samples": 20,
+    "seconds": 1127.46,
+    "cpu_seconds": 0.42,
+    "percent_one_core": 0.03725,
+    "min_mib": 30.989,
+    "max_mib": 30.993,
+    "fg_asleep": 21,
+    "samples_total": 21
+  },
+  "android_slint_wait": {
+    "samples": 7,
+    "seconds": 55.95,
+    "cpu_seconds": 0.16,
+    "percent_one_core": 0.28594,
+    "min_mib": 61.797,
+    "max_mib": 62.366
+  },
+  "windows_slint_final": {
+    "samples": 44,
+    "seconds": 22.9,
+    "cpu_seconds": 0.078125,
+    "percent_one_core": 0.34123,
+    "min_mib": 22.215,
+    "max_mib": 26.484
+  },
+  "windows_slint_meter_final": {
+    "samples": 218,
+    "signal_groups": [
+      {
+        "first_ms": 208,
+        "last_ms": 6243,
+        "peak": 0.089876
+      },
+      {
+        "first_ms": 16683,
+        "last_ms": 22671,
+        "peak": 0.088989
+      }
+    ]
+  }
+}

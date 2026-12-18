@@ -1,0 +1,11 @@
+[package]
+license.workspace = true
+name="igmp-android"
+edition.workspace=true
+version.workspace=true
+[lib]
+crate-type=["cdylib"]
+
+[target.'cfg(target_os="android")'.dependencies]
+slint={version="=1.19.1",default-features=false,features=["std","backend-android-activity-06","compat-1-18"]}
+jni="0.21.1"

@@ -1,0 +1,24 @@
+[package]
+license.workspace = true
+name="igmp-core"
+edition.workspace=true
+version.workspace=true
+[lib]
+crate-type=["rlib","cdylib"]
+[features]
+experimental-downloads = []
+
+[[example]]
+name = "fetch"
+required-features = ["experimental-downloads"]
+
+[dependencies]
+fastrand = "2"
+lewton = "0.10.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json="1"
+sha1 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider","rustls-webpki-roots"] }
+[target.'cfg(target_os = "android")'.dependencies]
+jni="0.21.1"
