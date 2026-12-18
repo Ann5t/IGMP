@@ -1,0 +1,476 @@
+//! Content-addressed library transport. All calls are blocking by design and
+//! belong on a preparation worker. There is no networking in the guest ABI.
+use crate::{
+    Error, Result,
+    catalog::{Blob, CATALOG_LIMIT, Catalog, hash, unhex, valid_hash},
+};
+use sha1::{Digest, Sha1};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
+};
+
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    pub fn check(&self) -> Result<()> {
+        if self.0.load(Ordering::Acquire) {
+            Err(Error::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Address {
+    /// Explicit test checkout. The public key must be pinned separately.
+    Local(PathBuf),
+    Https(String),
+}
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub data: PathBuf,
+    pub address: Address,
+    pub key: [u8; 32],
+    pub offline: bool,
+    /// Roots with the standard <prefix>/<digest> object layout. Read only.
+    pub object_roots: Vec<PathBuf>,
+    pub origins: Vec<String>,
+}
+impl Config {
+    pub fn new(data: PathBuf, address: Address, key: &str) -> Result<Self> {
+        Ok(Self {
+            data,
+            address,
+            key: unhex(key.trim())?,
+            offline: false,
+            object_roots: vec![],
+            origins: vec![],
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct Store(Arc<Inner>);
+struct Inner {
+    config: Config,
+    root: PathBuf,
+    http: ureq::Agent,
+    verified: Mutex<BTreeMap<PathBuf, (SystemTime, u64, String)>>,
+    refresh: Mutex<()>,
+    transfers: AtomicU64,
+    external: AtomicU64,
+    downloaded: AtomicU64,
+}
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Stats {
+    pub library: u64,
+    pub external: u64,
+    pub bytes: u64,
+}
+#[derive(Clone)]
+pub struct Index {
+    pub(crate) catalog: Arc<Catalog>,
+    pub(crate) receipt: String,
+}
+impl Index {
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+}
+
+fn read_limited(reader: impl Read, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+    let mut buf = vec![0; 64 * 1024];
+    let mut data = Vec::with_capacity(limit.min(256 * 1024));
+    let mut reader = reader.take(limit as u64 + 1);
+    loop {
+        cancel.check()?;
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if data.len() + n > limit {
+            return Err(Error::Budget);
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    Ok(data)
+}
+
+pub(crate) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > limit as u64 {
+        return Err(Error::Budget);
+    }
+    read_limited(file, limit, &Cancel::default())
+}
+
+/// A complete file replaces the previous file in the same directory. Never
+/// truncate the current pointer or expose an unverified partial download.
+pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static ID: AtomicU64 = AtomicU64::new(0);
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("target directory"))?;
+    fs::create_dir_all(dir)?;
+    let (temp, mut f) = loop {
+        let p = dir.join(format!(
+            ".igmp-{}-{}.part",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(f) => break (p, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+fn valid_origin(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|host| {
+        !host.is_empty()
+            && host.len() <= 253
+            && host.contains('.')
+            && host
+                .split('.')
+                .all(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+    })
+}
+
+impl Store {
+    pub fn new(config: Config) -> Result<Self> {
+        if config.origins.iter().any(|v| !valid_origin(v)) {
+            return Err(Error::Invalid("origin"));
+        }
+        if let Address::Https(base) = &config.address
+            && (!base.starts_with("https://") || base.ends_with('/'))
+        {
+            return Err(Error::Invalid("library address"));
+        }
+        let root = config.data.join("libraries").join(hash(&config.key));
+        fs::create_dir_all(&root)?;
+        #[expect(
+            deprecated,
+            reason = "Use the ring provider shared by the Windows, Linux and Android targets"
+        )]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = ureq::Agent::config_builder()
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(25)))
+            .build()
+            .new_agent();
+        Ok(Self(Arc::new(Inner {
+            config,
+            root,
+            http,
+            verified: Mutex::default(),
+            refresh: Mutex::new(()),
+            transfers: 0.into(),
+            external: 0.into(),
+            downloaded: 0.into(),
+        })))
+    }
+    pub fn stats(&self) -> Stats {
+        Stats {
+            library: self.0.transfers.load(Ordering::Relaxed),
+            external: self.0.external.load(Ordering::Relaxed),
+            bytes: self.0.downloaded.load(Ordering::Relaxed),
+        }
+    }
+    pub fn root(&self) -> &Path {
+        &self.0.root
+    }
+    pub(crate) fn config(&self) -> &Config {
+        &self.0.config
+    }
+
+    fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+        if self.config().offline {
+            return Err(Error::Missing);
+        }
+        cancel.check()?;
+        let mut response = self.0.http.get(url).call().map_err(|_| Error::Network)?;
+        if response.status().as_u16() != 200 {
+            return Err(Error::Network);
+        }
+        read_limited(response.body_mut().as_reader(), limit, cancel)
+    }
+    fn library_bytes(&self, relative: &str, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+        cancel.check()?;
+        self.0.transfers.fetch_add(1, Ordering::Relaxed);
+        let data = match &self.config().address {
+            Address::Local(root) => {
+                read_limited(fs::File::open(root.join(relative))?, limit, cancel)?
+            }
+            Address::Https(base) => self.get(&format!("{base}/{relative}"), limit, cancel)?,
+        };
+        self.0
+            .downloaded
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+        Ok(data)
+    }
+    fn parse(&self, bytes: &[u8]) -> Result<Index> {
+        let catalog = Catalog::verify(bytes, &self.config().key)?;
+        Ok(Index {
+            catalog: Arc::new(catalog),
+            receipt: hash(bytes),
+        })
+    }
+    pub fn cached(&self) -> Result<Index> {
+        self.parse(&read_file(
+            &self.root().join("catalog.json"),
+            CATALOG_LIMIT,
+        )?)
+    }
+    pub fn refresh(&self, cancel: &Cancel) -> Result<Index> {
+        let _lock = self.0.refresh.lock().map_err(|_| Error::Cancelled)?;
+        let bytes = self.library_bytes("catalog.json", CATALOG_LIMIT, cancel)?;
+        let index = self.parse(&bytes)?;
+        if let Ok(current) = self.cached() {
+            if current.catalog.sequence > index.catalog.sequence
+                || (current.catalog.sequence == index.catalog.sequence
+                    && current.receipt != index.receipt)
+            {
+                return Err(Error::Integrity);
+            }
+            // A published (id, revision) pair is immutable.
+            for r in &index.catalog.releases {
+                if current
+                    .catalog
+                    .releases
+                    .iter()
+                    .any(|old| old.id == r.id && old.revision == r.revision && old != r)
+                {
+                    return Err(Error::Integrity);
+                }
+            }
+            if current
+                .catalog
+                .revoked
+                .iter()
+                .any(|id| !index.catalog.revoked.contains(id))
+            {
+                return Err(Error::Integrity);
+            }
+            if current.receipt == index.receipt {
+                return Ok(current);
+            }
+        }
+        cancel.check()?;
+        atomic(&self.root().join("catalog.json"), &bytes)?;
+        Ok(index)
+    }
+    pub(crate) fn remember(&self, index: &Index) -> Result<()> {
+        let path = self.root().join("receipts").join(&index.receipt);
+        if self.receipt(&index.receipt).is_ok() {
+            return Ok(());
+        }
+        let data = read_file(&self.root().join("catalog.json"), CATALOG_LIMIT)?;
+        if hash(&data) != index.receipt {
+            return Err(Error::Cancelled);
+        }
+        atomic(&path, &data)?;
+        Ok(())
+    }
+    pub(crate) fn receipt(&self, id: &str) -> Result<Index> {
+        if !valid_hash(id, 64) {
+            return Err(Error::Integrity);
+        }
+        let value = self.parse(&read_file(
+            &self.root().join("receipts").join(id),
+            CATALOG_LIMIT,
+        )?)?;
+        if value.receipt != id {
+            return Err(Error::Integrity);
+        }
+        Ok(value)
+    }
+    fn verified(&self, path: &Path, digest: &str, size: u64, cancel: &Cancel) -> Result<bool> {
+        cancel.check()?;
+        let Ok(meta) = fs::metadata(path) else {
+            return Ok(false);
+        };
+        if !meta.is_file() || meta.len() != size {
+            return Ok(false);
+        }
+        if let Ok(time) = meta.modified()
+            && self
+                .0
+                .verified
+                .lock()
+                .unwrap()
+                .get(path)
+                .is_some_and(|(t, n, d)| *t == time && *n == size && d == digest)
+        {
+            return Ok(true);
+        }
+        let mut file = fs::File::open(path)?.take(size + 1);
+        let mut sha1 = Sha1::new();
+        let mut sha256 = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buf = vec![0; 64 * 1024];
+        loop {
+            cancel.check()?;
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if digest.len() == 40 {
+                sha1.update(&buf[..n])
+            } else {
+                sha256.update(&buf[..n])
+            }
+        }
+        let actual = if digest.len() == 40 {
+            format!("{:x}", sha1.finalize())
+        } else {
+            crate::catalog::hex(sha256.finish().as_ref())
+        };
+        if actual != digest {
+            return Ok(false);
+        }
+        if let Ok(time) = meta.modified() {
+            self.0
+                .verified
+                .lock()
+                .unwrap()
+                .insert(path.into(), (time, size, digest.to_owned()));
+        }
+        Ok(true)
+    }
+    pub(crate) fn blob(&self, b: &Blob, fetch: bool, cancel: &Cancel) -> Result<PathBuf> {
+        if !b.valid(64 * 1024 * 1024) {
+            return Err(Error::Invalid("blob reference"));
+        }
+        let target = self.root().join("blobs").join(&b.sha256);
+        if self.verified(&target, &b.sha256, b.size, cancel)? {
+            return Ok(target);
+        }
+        if !fetch {
+            return Err(Error::Missing);
+        }
+        let bytes = self.library_bytes(&format!("blobs/{}", b.sha256), b.size as usize, cancel)?;
+        if bytes.len() as u64 != b.size || hash(&bytes) != b.sha256 {
+            return Err(Error::Integrity);
+        }
+        cancel.check()?;
+        atomic(&target, &bytes)?;
+        Ok(target)
+    }
+    pub(crate) fn object(
+        &self,
+        origin: &str,
+        id: &str,
+        size: u64,
+        fetch: bool,
+        cancel: &Cancel,
+    ) -> Result<PathBuf> {
+        if !valid_hash(id, 40)
+            || !self.config().origins.iter().any(|s| s == origin)
+            || size > 64 * 1024 * 1024
+        {
+            return Err(Error::Invalid("external object"));
+        }
+        let part = &id[..2];
+        let path = self.root().join("objects").join(part).join(id);
+        if self.verified(&path, id, size, cancel)? {
+            return Ok(path);
+        }
+        for root in &self.config().object_roots {
+            let candidate = root.join(part).join(id);
+            if self.verified(&candidate, id, size, cancel)? {
+                return Ok(candidate);
+            }
+        }
+        if !fetch || self.config().offline {
+            return Err(Error::Missing);
+        }
+        self.0.external.fetch_add(1, Ordering::Relaxed);
+        let bytes = self.get(&format!("{origin}/{part}/{id}"), size as usize, cancel)?;
+        self.0
+            .downloaded
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if bytes.len() as u64 != size || format!("{:x}", Sha1::digest(&bytes)) != id {
+            return Err(Error::Integrity);
+        }
+        cancel.check()?;
+        atomic(&path, &bytes)?;
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_sources_are_never_contacted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = Config::new(
+            tmp.path().into(),
+            Address::Local(tmp.path().into()),
+            &"0".repeat(64),
+        )
+        .unwrap();
+        let store = Store::new(cfg).unwrap();
+        assert!(
+            store
+                .object(
+                    "https://example.com",
+                    &"a".repeat(40),
+                    40,
+                    true,
+                    &Cancel::default()
+                )
+                .is_err()
+        );
+        assert_eq!(store.stats().external, 0);
+    }
+    #[test]
+    fn failed_or_cancelled_download_does_not_replace_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        let cfg = Config::new(base.into(), Address::Local(base.into()), &"0".repeat(64)).unwrap();
+        let store = Store::new(cfg).unwrap();
+        let b = Blob {
+            sha256: hash(b"valid"),
+            size: 5,
+        };
+        let file = base.join("blobs").join(&b.sha256);
+        atomic(&file, b"bad!!").unwrap();
+        let cancel = Cancel::default();
+        assert!(matches!(
+            store.blob(&b, true, &cancel),
+            Err(Error::Integrity)
+        ));
+        atomic(&file, b"valid").unwrap();
+        let ready = store.blob(&b, true, &cancel).unwrap();
+        cancel.cancel();
+        assert!(matches!(
+            store.blob(&b, true, &cancel),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(fs::read(ready).unwrap(), b"valid");
+    }
+}

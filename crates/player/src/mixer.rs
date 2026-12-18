@@ -1,0 +1,467 @@
+//! One stereo timeline. Commands are prepared as a transaction, then split
+//! a render block at exact frame boundaries. This is never the device callback.
+use crate::{
+    Error, Result, identifier,
+    library::Package,
+    media::{Request, Sound},
+    store::Cancel,
+};
+use igmp_protocol::{Action, Bus, Mode, Plan, Text};
+use std::collections::VecDeque;
+
+const MAX_VOICES: usize = 48;
+const MAX_MEMORY: usize = 48 * 1024 * 1024;
+const MAX_BATCHES: usize = 24;
+
+fn unit(x: f32) -> bool {
+    (0.0..=1.).contains(&x)
+}
+fn level(v: &[f32; 2]) -> bool {
+    v.iter().copied().all(unit)
+}
+fn validate(action: &Action, at: u64, now: u64, rate: u32, pack: &Package) -> Result<()> {
+    let lane = match action {
+        Action::Cancel { lane } => {
+            if at != now {
+                return Err(Error::Invalid("deferred cancel"));
+            }
+            lane
+        }
+        Action::Stop {
+            lane,
+            fade_frames,
+            curve,
+        } => {
+            if *fade_frames > rate * 15
+                || curve.len() > 256
+                || (!curve.is_empty()
+                    && (curve.len() < 2
+                        || curve[0] != 1.
+                        || curve.last() != Some(&0.)
+                        || curve.windows(2).any(|v| !unit(v[1]) || v[0] < v[1])))
+            {
+                return Err(Error::Invalid("release"));
+            }
+            lane
+        }
+        Action::Play {
+            lane,
+            choices,
+            speed,
+            mode,
+            balance,
+            motion,
+            bed,
+            fade_frames,
+            offset_frames,
+            ..
+        } => {
+            if choices.is_empty()
+                || choices.len() > 256
+                || *fade_frames > rate * 15
+                || !(0.25..=4.).contains(speed)
+                || !level(balance)
+                || motion.len() > 256
+                || !motion.iter().all(level)
+                || *offset_frames > u64::from(rate) * 86400 * 31
+            {
+                return Err(Error::Invalid("play parameters"));
+            }
+            for c in choices {
+                pack.asset(&c.asset)?;
+                if !unit(c.gain)
+                    || c.trim.is_some_and(|t| {
+                        *mode != Mode::Shot
+                            || t.attack_ms > 2000
+                            || t.release_ms > 2000
+                            || !unit(t.ceiling)
+                    })
+                {
+                    return Err(Error::Invalid("gain"));
+                }
+            }
+            if let Some(b) = bed
+                && (*mode != Mode::Loop
+                    || b.length == 0
+                    || b.length > rate * 20
+                    || b.starts.is_empty()
+                    || b.starts.len() > 256
+                    || b.starts.iter().any(|t| *t >= b.length)
+                    || b.join > b.length / 3
+                    || !unit(b.target_rms)
+                    || !unit(b.ceiling))
+            {
+                return Err(Error::Invalid("bed parameters"));
+            }
+            lane
+        }
+    };
+    if !identifier(lane) {
+        return Err(Error::Invalid("lane"));
+    }
+    Ok(())
+}
+
+struct Release {
+    frames: u32,
+    cursor: u32,
+    curve: Vec<f32>,
+}
+impl Release {
+    fn factor(&mut self) -> Option<f32> {
+        if self.cursor >= self.frames {
+            return None;
+        }
+        let t = self.cursor as f32 / self.frames as f32;
+        self.cursor += 1;
+        if self.curve.is_empty() {
+            return Some(1. - t);
+        }
+        let p = t * (self.curve.len() - 1) as f32;
+        let i = (p as usize).min(self.curve.len() - 2);
+        Some(self.curve[i] + p.fract() * (self.curve[i + 1] - self.curve[i]))
+    }
+}
+struct Voice {
+    lane: String,
+    sound: Sound,
+    mode: Mode,
+    bus: Bus,
+    age: u64,
+    fade: u32,
+    release: Option<Release>,
+    balance: [f32; 2],
+    motion: Vec<[f32; 2]>,
+}
+impl Voice {
+    fn stop(&mut self, frames: u32, curve: Vec<f32>) {
+        if self.release.is_none() || frames == 0 {
+            self.release = Some(Release {
+                frames,
+                cursor: 0,
+                curve,
+            });
+        }
+    }
+    fn render(&mut self, out: &mut [f32], rate: u32, effects: f32) -> usize {
+        let scale = self.sound.gain
+            * if self.bus == Bus::Effects {
+                effects
+            } else {
+                1.
+            };
+        let step = rate / 20;
+        let length = out.len() / 2;
+        for (n, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let mut gain = scale;
+            if let Some(release) = &mut self.release {
+                let Some(f) = release.factor() else { return n };
+                gain *= f;
+            }
+            if self.age < u64::from(self.fade) {
+                gain *= self.age as f32 / self.fade as f32;
+            }
+            let Some(v) = self.sound.pcm.frame() else {
+                return n;
+            };
+            let mut lr = self.balance;
+            if !self.motion.is_empty() {
+                let i = (self.age / u64::from(step)).min(self.motion.len() as u64 - 1) as usize;
+                let j = (i + 1).min(self.motion.len() - 1);
+                let t = (self.age % u64::from(step)) as f32 / step as f32;
+                lr = std::array::from_fn(|k| {
+                    self.motion[i][k] + t * (self.motion[j][k] - self.motion[i][k])
+                });
+            }
+            self.age += 1;
+            frame[0] += v[0] * lr[0] * gain;
+            frame[1] += v[1] * lr[1] * gain;
+        }
+        length
+    }
+}
+enum Command {
+    Play(Voice),
+    Stop(String, u32, Vec<f32>),
+}
+impl Command {
+    fn lane(&self) -> &str {
+        match self {
+            Self::Play(v) => &v.lane,
+            Self::Stop(l, ..) => l,
+        }
+    }
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Play(v) => v.sound.pcm.heap_bytes(),
+            _ => 0,
+        }
+    }
+}
+
+pub(crate) struct Mixer {
+    pub rate: u32,
+    pub frame: u64,
+    pub effects: f32,
+    voices: Vec<Voice>,
+    queue: VecDeque<(u64, Command)>,
+    pub ended: Vec<String>,
+    pub started: Vec<String>,
+    pub track: Option<Text>,
+    pub clipped: u64,
+}
+impl Mixer {
+    pub fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            frame: 0,
+            effects: 1.,
+            voices: vec![],
+            queue: VecDeque::new(),
+            ended: vec![],
+            started: vec![],
+            track: None,
+            clipped: 0,
+        }
+    }
+    pub fn audible(&self) -> bool {
+        !self.voices.is_empty() || self.next() == Some(self.frame)
+    }
+    pub fn next(&self) -> Option<u64> {
+        self.queue.front().map(|(t, _)| *t)
+    }
+    pub fn active(&self) -> usize {
+        self.voices.len()
+    }
+    pub fn prepare(
+        &mut self,
+        p: &Plan,
+        pack: &Package,
+        initial: bool,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let count = p.batches.iter().map(|b| b.actions.len()).sum::<usize>();
+        if count > 96 || p.batches.len() > MAX_BATCHES || count + self.queue.len() > 128 {
+            return Err(Error::Budget);
+        }
+        for batch in &p.batches {
+            if batch.at_frame < self.frame
+                || batch.at_frame - self.frame > u64::from(self.rate) * 60
+                || batch.actions.is_empty()
+            {
+                return Err(Error::Invalid("batch time"));
+            }
+            for a in &batch.actions {
+                validate(a, batch.at_frame, self.frame, self.rate, pack)?;
+            }
+        }
+        let mut staged = Vec::new();
+        let mut cancel_lanes = Vec::new();
+        let mut bytes = self
+            .voices
+            .iter()
+            .map(|v| v.sound.pcm.heap_bytes())
+            .sum::<usize>()
+            + self.queue.iter().map(|(_, c)| c.bytes()).sum::<usize>();
+        let mut voices = self.voices.len()
+            + self
+                .queue
+                .iter()
+                .filter(|(_, c)| matches!(c, Command::Play(_)))
+                .count();
+        for batch in &p.batches {
+            for action in &batch.actions {
+                let cmd = match action {
+                    Action::Cancel { lane } => {
+                        cancel_lanes.push(lane.as_str());
+                        continue;
+                    }
+                    Action::Stop {
+                        lane,
+                        fade_frames,
+                        curve,
+                    } => Command::Stop(lane.clone(), *fade_frames, curve.clone()),
+                    Action::Play {
+                        lane,
+                        choices,
+                        mode,
+                        bus,
+                        offset_frames,
+                        fade_frames,
+                        speed,
+                        balance,
+                        motion,
+                        bed,
+                    } => {
+                        voices += 1;
+                        if voices > MAX_VOICES {
+                            return Err(Error::Budget);
+                        }
+                        let sound = Request {
+                            choices,
+                            mode: *mode,
+                            speed: *speed,
+                            rate: self.rate,
+                            offset: *offset_frames,
+                            bed: bed.as_ref(),
+                        }
+                        .prepare(pack, initial, cancel)?;
+                        Command::Play(Voice {
+                            lane: lane.clone(),
+                            sound,
+                            mode: *mode,
+                            bus: *bus,
+                            age: 0,
+                            fade: *fade_frames,
+                            balance: *balance,
+                            motion: motion.clone(),
+                            release: None,
+                        })
+                    }
+                };
+                bytes += cmd.bytes();
+                if bytes > MAX_MEMORY {
+                    return Err(Error::Budget);
+                }
+                staged.push((batch.at_frame, cmd));
+            }
+        }
+        cancel.check()?;
+        // All data is ready. No partial stop or cancellation on validation failure.
+        self.queue
+            .retain(|(_, c)| !cancel_lanes.contains(&c.lane()));
+        for (at, cmd) in staged {
+            let i = self.queue.partition_point(|(t, _)| *t <= at);
+            self.queue.insert(i, (at, cmd));
+        }
+        self.apply();
+        Ok(())
+    }
+
+    fn apply(&mut self) {
+        while self.queue.front().is_some_and(|(at, _)| *at <= self.frame) {
+            match self.queue.pop_front().unwrap().1 {
+                Command::Play(new) => {
+                    if new.mode != Mode::Shot {
+                        for old in &mut self.voices {
+                            if old.lane == new.lane {
+                                old.stop(new.fade, vec![]);
+                            }
+                        }
+                    }
+                    if new.mode == Mode::Track {
+                        self.track = Some(new.sound.title.clone());
+                    }
+                    self.started.push(new.sound.asset.clone());
+                    self.voices.push(new);
+                }
+                Command::Stop(lane, frames, curve) => {
+                    for old in &mut self.voices {
+                        if old.lane == lane {
+                            old.stop(frames, curve.clone());
+                        }
+                    }
+                }
+            }
+        }
+        self.voices
+            .retain(|v| !v.release.as_ref().is_some_and(|r| r.frames == 0));
+    }
+    /// Return only frames backed by active voices. Once all tails finish,
+    /// the host sleeps until the next wake or command.
+    pub fn render(&mut self, frames: usize, out: &mut Vec<f32>) -> usize {
+        out.clear();
+        self.apply();
+        while out.len() / 2 < frames && !self.voices.is_empty() {
+            let mut n = frames - out.len() / 2;
+            if let Some(t) = self.next() {
+                n = n.min((t - self.frame) as usize);
+            }
+            let base = out.len();
+            out.resize(base + 2 * n, 0.);
+            let mut used = 0;
+            self.voices.retain_mut(|voice| {
+                let count = voice.render(&mut out[base..], self.rate, self.effects);
+                used = used.max(count);
+                if count < n && voice.mode == Mode::Track && voice.release.is_none() {
+                    self.ended.push(voice.lane.clone());
+                    self.track = None;
+                }
+                count == n
+            });
+            out.truncate(base + used * 2);
+            self.frame += used as u64;
+            self.apply();
+            if used < n {
+                break;
+            }
+        }
+        for v in out.iter_mut() {
+            if !v.is_finite() {
+                *v = 0.;
+                self.clipped += 1;
+            } else if v.abs() > 1. {
+                *v = v.clamp(-1., 1.);
+                self.clipped += 1;
+            }
+        }
+        out.len() / 2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::Pcm;
+    fn voice(name: &str, gain: f32) -> Voice {
+        Voice {
+            lane: name.into(),
+            sound: Sound {
+                pcm: Pcm::Buffer {
+                    samples: vec![[1.; 2]],
+                    cursor: 0,
+                    repeat: true,
+                },
+                gain,
+                asset: name.into(),
+                title: Text::default(),
+            },
+            mode: Mode::Loop,
+            bus: Bus::Music,
+            age: 0,
+            fade: 0,
+            release: None,
+            balance: [1.; 2],
+            motion: vec![],
+        }
+    }
+    #[test]
+    fn synchronized_change_800_frames_inside_the_fourth_block() {
+        let mut m = Mixer::new(24000);
+        m.voices.push(voice("a", 0.1));
+        for key in ["a", "b"] {
+            m.queue.push_back((8000, Command::Play(voice(key, 0.25))));
+        }
+        let mut block = vec![];
+        for _ in 0..3 {
+            assert_eq!(m.render(2400, &mut block), 2400);
+        }
+        m.render(2400, &mut block);
+        assert!(block[..1600].iter().all(|v| *v == 0.1));
+        assert!(block[1600..].iter().all(|v| *v == 0.5));
+        assert_eq!(m.frame, 9600);
+    }
+    #[test]
+    fn tail_reaches_silence_without_creating_keepalive_blocks() {
+        let mut m = Mixer::new(24000);
+        m.voices.push(voice("bed", 0.8));
+        m.queue
+            .push_back((50, Command::Stop("bed".into(), 100, vec![1., 0.75, 0.])));
+        let mut block = vec![];
+        assert_eq!(m.render(2400, &mut block), 150);
+        assert_eq!(block[200], 0.6);
+        assert!(block.windows(2).all(|p| p[1] <= p[0]));
+        assert_eq!(m.render(2400, &mut block), 0);
+        assert!(!m.audible());
+    }
+}

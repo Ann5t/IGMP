@@ -49,6 +49,11 @@ pub enum Event {
         state: Option<String>,
     },
     Wake,
+    /// A synchronized transaction could not be staged. Previous voices remain
+    /// active. The guest can prefetch and schedule another attempt later.
+    Unavailable {
+        lanes: Vec<String>,
+    },
     Next,
     Ended {
         lane: String,
@@ -133,6 +138,17 @@ pub struct Bed {
 pub struct Choice {
     pub asset: String,
     pub gain: f32,
+    /// Optional constant peak trim and short edge ramps on decoded shots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim: Option<Trim>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Trim {
+    pub ceiling: f32,
+    pub attack_ms: u32,
+    pub release_ms: u32,
 }
 
 impl Choice {
@@ -140,6 +156,7 @@ impl Choice {
         Self {
             asset: asset.into(),
             gain,
+            trim: None,
         }
     }
 }

@@ -2214,6 +2214,7 @@ dependencies = [
 name = "igmp-player"
 version = "0.1.16"
 dependencies = [
+ "fastrand",
  "igmp-protocol",
  "ring",
  "rodio",

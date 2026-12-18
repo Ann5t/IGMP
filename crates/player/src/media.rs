@@ -1,0 +1,423 @@
+//! Decode on a preparation / render worker only. Very long tracks stream.
+//! Raw loop positions are defined on the session clock, independent of I/O blocks.
+use crate::{
+    Error, Result,
+    catalog::{Format, Source},
+    library::Package,
+    store::Cancel,
+};
+use igmp_protocol::{Bed, Choice, Mode, Text, Trim};
+use rodio::{
+    Decoder, Source as _,
+    conversions::{ChannelCountConverter, SampleRateConverter},
+};
+use std::{
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
+
+const PCM_RATE: u32 = 24000;
+type Stream = Box<dyn Iterator<Item = f32> + Send>;
+
+pub(crate) struct Sound {
+    pub pcm: Pcm,
+    pub gain: f32,
+    pub asset: String,
+    pub title: Text,
+}
+pub(crate) enum Pcm {
+    Stream {
+        input: Stream,
+        first: Option<[f32; 2]>,
+    },
+    Raw(Box<Raw>),
+    Buffer {
+        samples: Vec<[f32; 2]>,
+        cursor: usize,
+        repeat: bool,
+    },
+}
+impl Pcm {
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Stream { .. } => 1024 * 1024,
+            Self::Raw(_) => 16384,
+            Self::Buffer { samples, .. } => samples.capacity() * 8,
+        }
+    }
+    #[inline]
+    pub fn frame(&mut self) -> Option<[f32; 2]> {
+        match self {
+            Self::Stream { input, first } => first
+                .take()
+                .or_else(|| Some([input.next()?, input.next()?])),
+            Self::Raw(raw) => raw.frame(),
+            Self::Buffer {
+                samples,
+                cursor,
+                repeat,
+            } => {
+                if *cursor >= samples.len() && *repeat {
+                    *cursor = 0;
+                }
+                let v = samples.get(*cursor)?;
+                *cursor += 1;
+                Some(*v)
+            }
+        }
+    }
+}
+/// Fixed memory, including for several-minute user loops. In the 48 kHz
+/// output path midpoint samples interpolate across the loop seam as well.
+pub(crate) struct Raw {
+    file: File,
+    block: [u8; 8192],
+    filled: usize,
+    pos: usize,
+    a: Option<f32>,
+    b: Option<f32>,
+    double: bool,
+    half: bool,
+    repeat: bool,
+}
+impl Raw {
+    fn new(mut file: File, rate: u32, offset: u64, repeat: bool) -> Result<Box<Self>> {
+        let bytes = file.metadata()?.len();
+        if bytes < 2 || !bytes.is_multiple_of(2) || !matches!(rate, 24000 | 48000) {
+            return Err(Error::Invalid("raw size or rate"));
+        }
+        let double = rate == 2 * PCM_RATE;
+        let start = if double { offset / 2 } else { offset };
+        if !repeat && start >= bytes / 2 {
+            return Err(Error::Missing);
+        }
+        file.seek(SeekFrom::Start((start % (bytes / 2)) * 2))?;
+        let mut stream = Box::new(Self {
+            file,
+            block: [0; 8192],
+            filled: 0,
+            pos: 0,
+            a: None,
+            b: None,
+            double,
+            half: double && offset % 2 == 1,
+            repeat,
+        });
+        stream.a = stream.next();
+        stream.b = stream.next();
+        if stream.a.is_none() {
+            return Err(Error::Missing);
+        }
+        Ok(stream)
+    }
+    fn next(&mut self) -> Option<f32> {
+        if self.pos == self.filled {
+            self.pos = 0;
+            self.filled = self.file.read(&mut self.block).ok()?;
+            if self.filled == 0 && self.repeat {
+                self.file.rewind().ok()?;
+                self.filled = self.file.read(&mut self.block).ok()?;
+            }
+            if self.filled == 0 {
+                return None;
+            }
+            if self.filled % 2 == 1 {
+                self.file
+                    .read_exact(&mut self.block[self.filled..=self.filled])
+                    .ok()?;
+                self.filled += 1;
+            }
+        }
+        let p = self.pos;
+        self.pos += 2;
+        Some(i16::from_le_bytes([self.block[p], self.block[p + 1]]) as f32 / 32768.)
+    }
+    #[inline]
+    fn frame(&mut self) -> Option<[f32; 2]> {
+        let a = self.a?;
+        let v = if self.half {
+            (a + self.b.unwrap_or(a)) * 0.5
+        } else {
+            a
+        };
+        if self.half || !self.double {
+            self.a = self.b;
+            self.b = self.next();
+        }
+        self.half = self.double && !self.half;
+        Some([v; 2])
+    }
+}
+
+fn decode(path: &Path, rate: u32, speed: f32, offset: u64) -> Result<Stream> {
+    let mut decoder = Decoder::try_from(File::open(path)?).map_err(|_| Error::Invalid("codec"))?;
+    if decoder.channels().get() > 8 || !(8000..=192000).contains(&decoder.sample_rate().get()) {
+        return Err(Error::Invalid("audio format"));
+    }
+    if offset != 0 {
+        decoder
+            .try_seek(std::time::Duration::from_secs_f64(
+                offset as f64 * speed as f64 / f64::from(rate),
+            ))
+            .map_err(|_| Error::Invalid("seek"))?;
+    }
+    let output_rate = ((rate as f32 / speed).round() as u32)
+        .try_into()
+        .map_err(|_| Error::Invalid("speed"))?;
+    // The first Vorbis packet may decode to an empty span. A per-span
+    // adapter then never advances the source. Keep one continuous resampler
+    // for the whole fixed-format track (including across packet boundaries).
+    let input_rate = decoder.sample_rate();
+    let channels = decoder.channels();
+    let converted = SampleRateConverter::new(decoder, input_rate, output_rate, channels);
+    Ok(Box::new(ChannelCountConverter::new(
+        converted,
+        channels,
+        2.try_into().unwrap(),
+    )))
+}
+fn short(path: &Path, rate: u32, speed: f32, seconds: u32) -> Result<Vec<[f32; 2]>> {
+    let mut data = decode(path, rate, speed, 0)?;
+    let mut samples = Vec::new();
+    while let (Some(l), Some(r)) = (data.next(), data.next()) {
+        if samples.len() >= (rate * seconds) as usize {
+            return Err(Error::Budget);
+        }
+        if !l.is_finite() || !r.is_finite() {
+            return Err(Error::Invalid("sample"));
+        }
+        samples.push([l, r]);
+    }
+    if samples.is_empty() {
+        return Err(Error::Missing);
+    }
+    Ok(samples)
+}
+
+fn trim(samples: &mut [[f32; 2]], rate: u32, trim: Trim, gain: f32) {
+    let peak = samples
+        .iter()
+        .flatten()
+        .map(|v| v.abs())
+        .fold(0f32, f32::max);
+    let scale = gain.min(trim.ceiling / peak.max(1e-6));
+    let start = (trim.attack_ms * rate / 1000).max(1) as f32;
+    let end = (trim.release_ms * rate / 1000).max(1) as f32;
+    let last = samples.len() - 1;
+    for (i, v) in samples.iter_mut().enumerate() {
+        let fade_in = if trim.attack_ms == 0 {
+            1.
+        } else {
+            i as f32 / start
+        };
+        let fade_out = if trim.release_ms == 0 {
+            1.
+        } else {
+            (last - i) as f32 / end
+        };
+        let factor = scale * fade_in.min(fade_out).min(1.);
+        *v = v.map(|x| x * factor);
+    }
+}
+
+/// A small number of decoded clips are combined once, not every game tick.
+fn assemble(b: &Bed, clips: &[(Vec<[f32; 2]>, f32)], offset: u64) -> Result<Pcm> {
+    let n = b.length as usize;
+    let join = b.join as usize;
+    let mut out = vec![[0f32; 2]; n];
+    let mut cost = 0;
+    for (i, &start) in b.starts.iter().enumerate() {
+        let (clip, gain) = &clips[i % clips.len()];
+        cost += clip.len();
+        if cost > 48_000_000 {
+            return Err(Error::Budget);
+        }
+        let mut p = start as usize;
+        for v in clip {
+            out[p][0] += v[0] * gain;
+            out[p][1] += v[1] * gain;
+            p += 1;
+            if p == n {
+                p = 0
+            }
+        }
+    }
+    let mut peak = 0f32;
+    let mut power = 0f64;
+    for &s in out.as_flattened() {
+        peak = peak.max(s.abs());
+        power += f64::from(s) * f64::from(s);
+    }
+    let rms = (power / (n * 2) as f64).sqrt() as f32;
+    let scale = (b.target_rms / rms.max(1e-6))
+        .min(b.ceiling / peak.max(1e-6))
+        .min(1.);
+    for i in 0..join {
+        let t = i as f32 / join as f32;
+        for c in 0..2 {
+            out[i][c] = out[n - join + i][c] * (1. - t) + out[i][c] * t;
+        }
+    }
+    out.truncate(n - join);
+    for v in out.as_flattened_mut() {
+        *v *= scale
+    }
+    Ok(Pcm::Buffer {
+        cursor: (offset % out.len() as u64) as usize,
+        samples: out,
+        repeat: true,
+    })
+}
+
+pub(crate) struct Request<'a> {
+    pub choices: &'a [Choice],
+    pub rate: u32,
+    pub speed: f32,
+    pub offset: u64,
+    pub mode: Mode,
+    pub bed: Option<&'a Bed>,
+}
+impl Request<'_> {
+    /// First use available media. Only initial preparation can make a blocking
+    /// transfer and it tries a single external primary before local previews.
+    pub fn prepare(&self, package: &Package, initial: bool, cancel: &Cancel) -> Result<Sound> {
+        let mut clips = Vec::new();
+        let mut chosen = None;
+        let mut tried_remote = false;
+        let mut attempts = 0;
+        for fetch in [false, true] {
+            if fetch && (!initial || chosen.is_some()) {
+                break;
+            }
+            for c in self.choices {
+                cancel.check()?;
+                let asset = package.asset(&c.asset)?;
+                if fetch {
+                    match asset.source {
+                        Source::Object { .. } if !tried_remote => tried_remote = true,
+                        Source::Library { .. } => {}
+                        _ => continue,
+                    }
+                }
+                if chosen.is_some() && asset.format != Format::Encoded {
+                    break;
+                }
+                let Ok(path) = package.resolve(&c.asset, fetch, cancel) else {
+                    continue;
+                };
+                attempts += 1;
+                if attempts > 8 {
+                    return Err(Error::Budget);
+                }
+                let title = asset.title.clone();
+                if self.bed.is_some() && asset.format == Format::Encoded {
+                    if let Ok(clip) = short(&path, self.rate, self.speed, 10) {
+                        clips.push((clip, c.gain));
+                        chosen.get_or_insert((c.asset.clone(), title));
+                        if clips.len() >= 3 {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if let Ok((pcm, gain)) = self.open(&path, asset.format, c) {
+                    return Ok(Sound {
+                        pcm,
+                        gain,
+                        asset: c.asset.clone(),
+                        title,
+                    });
+                }
+            }
+        }
+        cancel.check()?;
+        if let (Some((asset, title)), Some(bed)) = (chosen, self.bed) {
+            return Ok(Sound {
+                pcm: assemble(bed, &clips, self.offset)?,
+                gain: 1.,
+                asset,
+                title,
+            });
+        }
+        Err(Error::Missing)
+    }
+    fn open(&self, path: &Path, fmt: Format, c: &Choice) -> Result<(Pcm, f32)> {
+        let repeat = self.mode == Mode::Loop;
+        match fmt {
+            Format::Pcm | Format::Prepared => {
+                if (fmt == Format::Pcm && (self.speed != 1. || self.bed.is_some()))
+                    || c.trim.is_some()
+                {
+                    return Err(Error::Incompatible);
+                }
+                Ok((
+                    Pcm::Raw(Raw::new(File::open(path)?, self.rate, self.offset, repeat)?),
+                    c.gain,
+                ))
+            }
+            Format::Encoded if self.mode == Mode::Track => {
+                let mut input = decode(path, self.rate, self.speed, self.offset)?;
+                let first = Some([
+                    input.next().ok_or(Error::Missing)?,
+                    input.next().ok_or(Error::Missing)?,
+                ]);
+                Ok((Pcm::Stream { input, first }, c.gain))
+            }
+            Format::Encoded => {
+                let mut samples = short(path, self.rate, self.speed, 30)?;
+                let gain = if let Some(ramp) = c.trim {
+                    trim(&mut samples, self.rate, ramp, c.gain);
+                    1.
+                } else {
+                    c.gain
+                };
+                if !repeat && self.offset >= samples.len() as u64 {
+                    return Err(Error::Missing);
+                }
+                let cursor = (self.offset % samples.len() as u64) as usize;
+                Ok((
+                    Pcm::Buffer {
+                        samples,
+                        cursor,
+                        repeat,
+                    },
+                    gain,
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn repeated_loop_interpolates_over_end_and_honours_offset() {
+        let mut tmp = tempfile::tempfile().unwrap();
+        use std::io::Write;
+        for v in [0i16, 8192, 16384] {
+            tmp.write_all(&v.to_le_bytes()).unwrap()
+        }
+        let mut raw = Raw::new(tmp, 48000, 3, true).unwrap();
+        let got: Vec<_> = (0..7).map(|_| raw.frame().unwrap()[0]).collect();
+        assert_eq!(got, [0.375, 0.5, 0.25, 0., 0.125, 0.25, 0.375]);
+    }
+    #[test]
+    fn transient_trim_leaves_no_step_at_either_edge() {
+        let mut pcm = vec![[1., -1.]; 2400];
+        trim(
+            &mut pcm,
+            24000,
+            Trim {
+                ceiling: 0.08,
+                attack_ms: 3,
+                release_ms: 15,
+            },
+            0.2,
+        );
+        assert_eq!(pcm[0], [0.; 2]);
+        assert_eq!(pcm[2399], [0.; 2]);
+        assert_eq!(pcm[100], [0.08, -0.08]);
+    }
+}

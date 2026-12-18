@@ -1,0 +1,432 @@
+//! Event-driven session. Only the owner advances this clock. Pausing means
+//! no frames or elapsed silence are supplied, and therefore no guest calls.
+use crate::{
+    Error, Result,
+    catalog::{Program, STATE_LIMIT, label},
+    library::{Package, Profile},
+    mixer::Mixer,
+    runtime::Guest,
+    store::Cancel,
+};
+use igmp_protocol::*;
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
+
+enum Logic {
+    Guest(Box<Guest>),
+    Playlist { cursor: usize, waiting: bool },
+}
+impl Logic {
+    fn run(&mut self, pack: &Package, input: &Input) -> Result<Plan> {
+        let Self::Playlist { cursor, waiting } = self else {
+            let Self::Guest(vm) = self else {
+                unreachable!()
+            };
+            return vm.send(input);
+        };
+        let Program::Playlist {
+            tracks,
+            gap_ms,
+            background,
+        } = &pack.manifest.program
+        else {
+            return Err(Error::Incompatible);
+        };
+        match input.event {
+            Event::Checkpoint => return Ok(Plan::default()),
+            Event::Ended { .. } if *gap_ms > 0 => {
+                *waiting = true;
+                return Ok(Plan {
+                    wake_ms: Some(*gap_ms),
+                    ..Plan::default()
+                });
+            }
+            Event::Unavailable { .. } => {
+                *waiting = true;
+                return Ok(Plan {
+                    wake_ms: Some(3000),
+                    ..Plan::default()
+                });
+            }
+            Event::Wake if !*waiting => return Ok(Plan::default()),
+            _ => {}
+        }
+        *waiting = false;
+        let key = &tracks[*cursor];
+        *cursor = (*cursor + 1) % tracks.len();
+        Ok(Plan {
+            batches: vec![Batch {
+                at_frame: input.frame,
+                actions: vec![Action::Play {
+                    lane: "music".into(),
+                    choices: vec![Choice::new(key, 1.)],
+                    mode: Mode::Track,
+                    bus: Bus::Music,
+                    offset_frames: 0,
+                    fade_frames: 0,
+                    speed: 1.,
+                    balance: [1.; 2],
+                    motion: vec![],
+                    bed: None,
+                }],
+            }],
+            prepare: vec![tracks[*cursor].clone()],
+            display: Some(Display {
+                title: Text::default(),
+                detail: Text::default(),
+                background: background.clone(),
+            }),
+            ..Plan::default()
+        })
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Metrics {
+    pub events: u64,
+    pub wakeups: u64,
+    pub logic_us: u64,
+    pub logic_max_us: u64,
+    pub peak_fuel: u64,
+    pub memory: usize,
+    pub rejected: u64,
+    pub rendered: u64,
+    pub silent: u64,
+    pub clipped: u64,
+}
+
+struct Budget {
+    credits: u64,
+    last: u64,
+}
+impl Budget {
+    fn spend(&mut self, now: u64) -> Result<()> {
+        // 20 events per second sustained with up to 64 burst credits. Short
+        // legitimate weather deadlines can coincide with a cue or a user action.
+        self.credits = (self.credits + now.saturating_sub(self.last)).min(3200);
+        self.last = now;
+        self.credits = self.credits.checked_sub(50).ok_or(Error::Budget)?;
+        Ok(())
+    }
+}
+pub struct Session {
+    package: Arc<Package>,
+    cancel: Cancel,
+    logic: Logic,
+    mixer: Mixer,
+    due: Option<u64>,
+    budget: Budget,
+    state: Option<String>,
+    display: Display,
+    settings: Settings,
+    prefetch: Vec<String>,
+    committed: bool,
+    metrics: Metrics,
+}
+impl Session {
+    pub fn open(package: Arc<Package>, seed: u64, rate: u32, cancel: Cancel) -> Result<Self> {
+        if !matches!(rate, 24000 | 48000) {
+            return Err(Error::Invalid("clock rate"));
+        }
+        cancel.check()?;
+        let logic = if let Some(wasm) = &package.module {
+            Logic::Guest(Box::new(Guest::new(wasm)?))
+        } else {
+            Logic::Playlist {
+                cursor: 0,
+                waiting: false,
+            }
+        };
+        let settings = package.settings.clone();
+        let state = package.state.clone();
+        let mut session = Self {
+            cancel,
+            logic,
+            mixer: Mixer::new(rate),
+            due: None,
+            budget: Budget {
+                credits: 3200,
+                last: 0,
+            },
+            state: state.clone(),
+            display: Display {
+                title: Text::default(),
+                detail: Text::default(),
+                background: String::new(),
+            },
+            settings: settings.clone(),
+            prefetch: vec![],
+            committed: false,
+            metrics: Metrics::default(),
+            package,
+        };
+        session.event(Event::Open {
+            seed,
+            settings,
+            state,
+        })?;
+        if !session.mixer.audible() && session.next_due().is_none() {
+            return Err(Error::Invalid("empty opening"));
+        }
+        Ok(session)
+    }
+    pub fn package(&self) -> &Arc<Package> {
+        &self.package
+    }
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+    pub fn state(&self) -> Option<&str> {
+        self.state.as_deref()
+    }
+    pub fn rate(&self) -> u32 {
+        self.mixer.rate
+    }
+    pub fn frame(&self) -> u64 {
+        self.mixer.frame
+    }
+    pub fn elapsed_ms(&self) -> u64 {
+        self.frame() / (u64::from(self.rate()) / 1000)
+    }
+    pub fn metrics(&self) -> Metrics {
+        Metrics {
+            clipped: self.mixer.clipped,
+            ..self.metrics
+        }
+    }
+    pub fn audible(&self) -> bool {
+        self.mixer.audible()
+    }
+    pub fn voices(&self) -> usize {
+        self.mixer.active()
+    }
+    pub fn take_started(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.mixer.started)
+    }
+    pub fn take_prefetch(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.prefetch)
+    }
+    pub fn display(&self) -> Display {
+        let mut display = self.display.clone();
+        if display.title.en.is_empty() {
+            display.title = self
+                .mixer
+                .track
+                .as_ref()
+                .filter(|v| !v.en.is_empty())
+                .unwrap_or(&self.package.release.title)
+                .clone();
+        }
+        display
+    }
+    pub fn set_effects(&mut self, value: u8) {
+        self.mixer.effects = f32::from(value.min(100)) / 100.;
+    }
+    pub fn skip(&mut self) -> Result<()> {
+        self.event(Event::Next)
+    }
+    pub fn change(&mut self, key: &str, value: &str) -> Result<()> {
+        let mut settings = self.settings.clone();
+        settings.insert(key.into(), value.into());
+        if self.package.manifest.normalize(&settings) != settings {
+            return Err(Error::Invalid("unknown setting"));
+        }
+        self.event(Event::Change {
+            settings: settings.clone(),
+        })?;
+        self.settings = settings;
+        Ok(())
+    }
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.event(Event::Checkpoint)
+    }
+    /// Called by the output owner after the first block was actually consumed.
+    /// For an intentional opening gap, a scheduled alarm is sufficient.
+    pub fn confirm_output(&mut self, profile: &mut Profile) -> Result<()> {
+        self.cancel.check()?;
+        if self.committed {
+            return Ok(());
+        }
+        if self.metrics.rendered == 0 && (self.audible() || self.next_due().is_none()) {
+            return Err(Error::Invalid("no output acknowledged"));
+        }
+        profile.commit(&self.package, &self.settings, self.state.as_deref())?;
+        self.committed = true;
+        Ok(())
+    }
+    pub fn save(&mut self, profile: &mut Profile) -> Result<()> {
+        if !self.committed {
+            return Err(Error::Invalid("unconfirmed output"));
+        }
+        self.checkpoint()?;
+        profile.checkpoint(&self.package, &self.settings, self.state.as_deref())
+    }
+
+    fn event(&mut self, event: Event) -> Result<()> {
+        self.cancel.check()?;
+        let now_ms = self.elapsed_ms();
+        self.budget.spend(now_ms)?;
+        let initial = matches!(event, Event::Open { .. });
+        let checkpoint = matches!(event, Event::Checkpoint);
+        let retry = matches!(event, Event::Unavailable { .. });
+        let input = Input {
+            frame: self.frame(),
+            rate: self.rate(),
+            now_ms,
+            event,
+        };
+        let before = Instant::now();
+        let plan = self.logic.run(&self.package, &input)?;
+        let us = before.elapsed().as_micros() as u64;
+        self.metrics.events += 1;
+        self.metrics.logic_us += us;
+        self.metrics.logic_max_us = self.metrics.logic_max_us.max(us);
+        if let Logic::Guest(vm) = &self.logic {
+            self.metrics.peak_fuel = self.metrics.peak_fuel.max(vm.fuel_used());
+            self.metrics.memory = vm.memory_bytes();
+        }
+        if plan.state.as_ref().is_some_and(|s| s.len() > STATE_LIMIT) {
+            return Err(Error::Budget);
+        }
+        if checkpoint {
+            if !plan.batches.is_empty()
+                || plan.wake_ms.is_some()
+                || !plan.prepare.is_empty()
+                || plan.display.is_some()
+            {
+                return Err(Error::Invalid("checkpoint side effect"));
+            }
+            if plan.state.is_some() {
+                self.state = plan.state
+            }
+            return Ok(());
+        }
+        if plan.wake_ms.is_some_and(|ms| !(1..=86400000).contains(&ms))
+            || plan.prepare.len() > 4096
+            || plan
+                .prepare
+                .iter()
+                .any(|id| !self.package.manifest.assets.contains_key(id))
+        {
+            return Err(Error::Invalid("prefetch or alarm"));
+        }
+        if let Some(d) = &plan.display
+            && (!label(&d.title, 512)
+                || !label(&d.detail, 512)
+                || (!d.background.is_empty()
+                    && !self.package.manifest.artwork.contains_key(&d.background)))
+        {
+            return Err(Error::Invalid("display"));
+        }
+        match self
+            .mixer
+            .prepare(&plan, &self.package, initial, &self.cancel)
+        {
+            Ok(()) => {}
+            Err(Error::Missing) if !initial && !retry => {
+                self.metrics.rejected += 1;
+                let mut lanes = vec![];
+                for a in plan.batches.iter().flat_map(|b| &b.actions) {
+                    if let Action::Play { lane, choices, .. } = a {
+                        lanes.push(lane.clone());
+                        for c in choices.iter().take(1).chain(choices.last()) {
+                            if !self.prefetch.contains(&c.asset) {
+                                self.prefetch.push(c.asset.clone());
+                            }
+                        }
+                    }
+                }
+                return self.event(Event::Unavailable { lanes });
+            }
+            Err(e) => return Err(e),
+        }
+        self.due = plan
+            .wake_ms
+            .map(|ms| self.frame() + ms * u64::from(self.rate()) / 1000);
+        if plan.state.is_some() {
+            self.state = plan.state;
+        }
+        if let Some(d) = plan.display {
+            self.display = d;
+        }
+        if initial || !plan.prepare.is_empty() {
+            let mut ids = BTreeSet::new();
+            self.prefetch = plan
+                .prepare
+                .into_iter()
+                .chain(self.package.manifest.preload.iter().cloned())
+                .filter(|v| ids.insert(v.clone()))
+                .collect();
+        }
+        Ok(())
+    }
+    fn next_due(&self) -> Option<u64> {
+        self.due.into_iter().chain(self.mixer.next()).min()
+    }
+    fn dispatch(&mut self) -> Result<()> {
+        for lane in std::mem::take(&mut self.mixer.ended) {
+            self.event(Event::Ended { lane })?;
+        }
+        if self.due.is_some_and(|d| d <= self.frame()) {
+            self.metrics.wakeups += 1;
+            self.event(Event::Wake)?;
+        }
+        Ok(())
+    }
+    /// Render one bounded block. A deadline may split it. A zero result
+    /// means consult idle_frames; never request an empty device write.
+    pub fn render(&mut self, limit: usize, block: &mut Vec<f32>) -> Result<usize> {
+        if limit == 0 || limit > self.rate() as usize {
+            return Err(Error::Invalid("block length"));
+        }
+        self.cancel.check()?;
+        self.dispatch()?;
+        let n = self
+            .due
+            .map_or(limit, |d| limit.min((d - self.frame()) as usize));
+        let used = self.mixer.render(n, block);
+        self.metrics.rendered += used as u64;
+        if used == 0 {
+            self.dispatch()?;
+        }
+        Ok(used)
+    }
+    /// Returns zero if audio or an event is ready, None if only user input
+    /// can resume the session. The platform may wait without running a callback.
+    pub fn idle_frames(&self) -> Option<u64> {
+        if self.audible() || !self.mixer.ended.is_empty() {
+            Some(0)
+        } else {
+            self.next_due().map(|d| d.saturating_sub(self.frame()))
+        }
+    }
+    pub fn advance_silence(&mut self, frames: u64) -> Result<()> {
+        if frames > self.idle_frames().unwrap_or(u64::MAX) {
+            return Err(Error::Invalid("skipped deadline"));
+        }
+        self.mixer.frame = self.frame().checked_add(frames).ok_or(Error::Budget)?;
+        self.metrics.silent += frames;
+        self.dispatch()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn burst_budget_cannot_be_reset_by_more_events() {
+        let mut b = Budget {
+            credits: 3200,
+            last: 0,
+        };
+        for _ in 0..64 {
+            b.spend(0).unwrap()
+        }
+        assert!(b.spend(0).is_err());
+        assert!(b.spend(49).is_err());
+        b.spend(50).unwrap();
+        assert!(b.spend(51).is_err());
+        for i in 1..200 {
+            b.spend(65 + i * 50).unwrap()
+        }
+    }
+}

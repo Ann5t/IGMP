@@ -2,7 +2,13 @@
 //! playback worker owns the guest, resource reader and sample timeline.
 #![forbid(unsafe_code)]
 
+pub mod catalog;
+pub mod library;
+mod media;
+mod mixer;
 pub mod runtime;
+pub mod session;
+pub mod store;
 
 use thiserror::Error;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -27,6 +33,10 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("invalid metadata: {0}")]
     Format(#[from] serde_json::Error),
+    #[error("terms not confirmed")]
+    Consent,
+    #[error("newer client or save format required")]
+    Save,
     #[error("network unavailable")]
     Network,
 }
