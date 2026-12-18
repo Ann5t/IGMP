@@ -6,7 +6,7 @@
 
 ## 0.1.17-dev 共享播放器
 
-当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 调试宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。桌面试听需要信任并配对一个本地声景目录，发布公钥与公开默认库尚未配置。配套开发库使用全新的本地测试密钥。两边均应使用包含[接口第一版候选](docs/声景接口第一版.md)的配套提交。
+当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 调试宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。桌面试听需要信任并配对一个本地声景目录，发布公钥与公开默认库尚未配置。配套开发库使用全新的本地测试密钥。两边均应使用包含[声景接口第一版](docs/声景接口第一版.md)的配套提交。
 
 ### Windows 与 Linux
 
@@ -58,15 +58,18 @@ adb -s $serial shell am start -W -n dev.igmp.preview/.Main
 
 模拟器可用 `pwsh -File tools/android-preview.ps1 -Lab -X86Only` 和 `out/igmp-lab.apk`，配对时相应加 `--lab`。实验包强制离线和静音，使用 `no_backup/lab`。两种调试包包名相同，安装前确认设备。真机长时间锁屏、音频路由、电话打断与电量仍需复核。
 
-### 迁移与对照
+### 可选的旧版数据对照
 
-旧版继续使用原目录。要在副本中验证升级，停止旧程序并备份数据，从声景库运行 `python -B tools/import_legacy.py --source <旧版数据副本> --output <全新目录> --player <IGMP根目录>`。新程序用 `--data` 指向生成目录。只转换本地数据，不自动接受新声明。旧版可通过 `cargo run --locked --release -p igmp --features legacy --bin igmp-legacy -- --offline` 对照。不要让两个进程同时写同一数据目录。
+第一次使用可以跳过本节。普通启动只使用新目录，旧版继续使用原目录。要在副本中验证升级，停止旧程序并备份数据，从声景库运行 `python -B tools/import_legacy.py --source <旧版数据副本> --output <全新目录> --player <IGMP根目录>`。新程序用 `--data` 指向生成目录。只转换本地数据，不自动接受新声明。旧版可通过 `cargo run --locked --release -p igmp --features legacy --bin igmp-legacy -- --offline` 对照。不要让两个进程同时写同一数据目录。
 
 ### 复测
 
-- 对照协议和两款游戏，在配套仓库执行 `python -B tools/verify.py --player ../IGMP --seconds 28800`。实际使用的播放器目录可以显式替换。测试在 `out/tests` 单独生成目录，旧包和测试包不会重写试听目录。
+- 对照协议和两款游戏，在配套仓库执行 `python -B tools/verify.py --player ../IGMP --seconds 28800`。实际使用的播放器目录可以显式替换。每次验证使用 `out/tests/` 下独立的临时目录和测试密钥，不会重写手动测试目录或试听目录。
 - 验证完整静默间歇时运行 `cargo test --locked --release -p igmp-player --test transport twenty_minute_rest_reopens_the_device_on_its_own -- --ignored --nocapture`。该测试按墙钟等候 20 分钟，使用模拟设备回调。
-- [实测记录](results/共享播放器验证.md)区分真实设备输出、带窗口的程序和加速渲染，列出仍未验证的情形。
+- 已留存前后两份用同一公钥签署的本地目录时，可用 `cargo run --locked --release -p igmp-player --example revisions -- <旧目录> <新目录> https://resources.download.minecraft.net <只读对象目录>`。测试在临时目录模拟镜像丢失、恢复、明确选择更新与离线回退。命令只在本机运行，外部请求计数应为零。
+- `cargo test --locked -p igmp-player --lib store::network_tests` 使用本机回环 HTTPS 测试服务。需要额外隔离存储的用例默认跳过，详见[公共接口验收](results/公共接口验收.md)。开发人员无需填满电脑磁盘。
+- `python -B tools/inspect_logs.py --live --sounds` 查看当前桌面日志。若传入 `--data DIR`，检查 `DIR/diagnostics`。Android 调试包的取回方法和时间字段见[开发版诊断](docs/开发版诊断.md)。
+- [共享播放器原型](results/共享播放器验证.md)和[本轮验收结果](results/公共接口验收.md)分别记录原型、真实设备输出、带窗口的程序和加速渲染。
 
 ## 0.1.16 及更早原型记录
 
