@@ -1,0 +1,39 @@
+//! Shared host for reviewed soundscapes. Systems own their devices, the
+//! playback worker owns the guest, resource reader and sample timeline.
+#![forbid(unsafe_code)]
+
+pub mod runtime;
+
+use thiserror::Error;
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("invalid soundscape: {0}")]
+    Invalid(&'static str),
+    #[error("incompatible soundscape")]
+    Incompatible,
+    #[error("resource unavailable")]
+    Missing,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("operation exceeded its budget")]
+    Budget,
+    #[error("soundscape did not terminate normally")]
+    Guest,
+    #[error("resource verification failed")]
+    Integrity,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid metadata: {0}")]
+    Format(#[from] serde_json::Error),
+    #[error("network unavailable")]
+    Network,
+}
+
+pub fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}

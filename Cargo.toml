@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/app", "platforms/android"]
+members = ["crates/core", "crates/app", "crates/protocol", "crates/player", "platforms/android"]
 resolver = "3"
 [workspace.package]
 license = "GPL-3.0-only"
