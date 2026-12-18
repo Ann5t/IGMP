@@ -29,6 +29,19 @@
     ],
     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
   },
+  "https://raw.githubusercontent.com/bytecodealliance/wasm-tools/e66235859a6ec0502bf6f9dcc358953eda4cafcc/LICENSE-MIT": {
+    "packages": [
+      "wasmparser-0.228.0"
+    ],
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+  },
+  "https://raw.githubusercontent.com/danielzfranklin/drm-fourcc-rs/7b9f80060ffd4b35cd236437e65a17fb517d163c/Cargo.toml": {
+    "packages": [
+      "drm-fourcc-2.2.0"
+    ],
+    "sha256": "0660e17d634e5b8c2a82cd0b0328c42fbc6e8b77a9f37b85f49bfeba1f4931ca",
+    "kind": "declaration"
+  },
   "https://raw.githubusercontent.com/gfx-rs/rspirv/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4/LICENSE": {
     "packages": [
       "spirv-0.4.0+sdk-1.4.341.0"
@@ -114,5 +127,14 @@
       "dasp_sample-0.11.0"
     ],
     "sha256": "756c8d2ab2dc24f256e1455b5f03937f4933d83d7bc9f2d55009fc962377d512"
+  },
+  "https://raw.githubusercontent.com/wasmi-labs/wasmi/73043945031ca07ab283bcad9d0d45c0c01cb4c7/LICENSE-MIT": {
+    "packages": [
+      "wasmi-2.0.6",
+      "wasmi_collections-2.0.6",
+      "wasmi_core-2.0.6",
+      "wasmi_ir-2.0.6"
+    ],
+    "sha256": "172bc1497507c1c363496bc23b0f16de8fa8e94befa85db6c8d9fa790e0a8657"
   }
 }

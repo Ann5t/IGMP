@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ("x86_64-pc-windows-msvc", "aarch64-linux-android", "x86_64-linux-android")
+TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-android", "x86_64-linux-android")
 PREFIXES = ("license", "licence", "notice", "copying", "copyright")
 
 
@@ -63,15 +63,19 @@ def main():
 def build_report(out, packages, platforms, sources, pins, fetch):
     missing = set()
     fetched = {}
+    declarations = []
     with (out / "dependency-review.csv").open("w", encoding="utf-8-sig", newline="") as file, \
             ZipFile(out / "license-review.zip", "w", compression=ZIP_DEFLATED, strict_timestamps=False) as archive:
         rows = csv.writer(file)
-        rows.writerow(["crate", "version", "declaration", "targets", "document count", "repository", "upstream notice"])
+        rows.writerow(["crate", "version", "declaration", "targets", "document count", "repository", "upstream source", "source type"])
         for key, package in sorted(packages.items()):
             directory = Path(package["manifest_path"]).resolve().parent
             docs = list(documents(directory))
             name = "-".join(key)
             url = pins.get(name, "")
+            kind = sources[url].get("kind", "notice") if url else "local"
+            if kind == "declaration":
+                declarations.append(name)
             if not package["license"]:
                 raise ValueError(f"Missing license declaration for {name}")
             if not docs:
@@ -85,16 +89,18 @@ def build_report(out, packages, platforms, sources, pins, fetch):
                         if hashlib.sha256(data).hexdigest() != sources[url]["sha256"]:
                             raise ValueError(f"Notice checksum mismatch for {name}")
                         fetched[url] = data
-                    archive.writestr(f"{name}/UPSTREAM-NOTICE.txt", fetched[url])
+                    archive.writestr(f"{name}/UPSTREAM-{kind.upper()}.txt", fetched[url])
             for doc in docs:
                 archive.write(doc, f"{key[0]}-{key[1]}/{doc.relative_to(directory).as_posix()}")
             rows.writerow([*key, package["license"], " ".join(platforms[key]), len(docs),
-                           package["repository"], url])
+                           package["repository"], url, kind])
     with ZipFile(out / "license-review.zip") as archive:
         if bad := archive.testzip():
             raise ValueError(f"Corrupt notice: {bad}")
     if missing != set(pins):
         raise ValueError(f"Review changed license coverage: {sorted(missing ^ set(pins))}")
+    if declarations:
+        print("Upstream has a declaration only. Review before binary distribution:", ", ".join(declarations))
     print(f"{len(packages)} dependency versions; {len(missing)} pinned externally; "
           f"{len(fetched)} distinct upstream documents verified")
 
