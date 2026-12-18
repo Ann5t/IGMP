@@ -5,6 +5,73 @@ import os
 from pathlib import Path
 
 
+METRICS = {"health", "suspended", "stopped"}
+AUDIO_FAULTS = ("missing_frames", "device_underruns", "rejected", "clipped")
+OPEN = "open session or unclean exit"
+
+
+def default_logs(system, env):
+    if system == "nt":
+        root = Path(env["LOCALAPPDATA"])
+    else:
+        root = Path(env.get("XDG_DATA_HOME", ""))
+        if not root.is_absolute():
+            root = Path(env["HOME"]) / ".local/share"
+    current = root / "IGMP/player-v1/diagnostics"
+    legacy = root / "IGMP/dev/diagnostics"
+    return legacy if not current.exists() and legacy.is_dir() else current
+
+
+def playback_counters(events):
+    """A resumed deck may continue the same counters after a failed handoff."""
+    last = None
+    for row in events:
+        if row["event"] == "output_confirmed":
+            if last:
+                yield last
+            last = None
+        elif row["event"] in METRICS and isinstance(row.get("value"), dict):
+            last = row["value"]
+    if last:
+        yield last
+
+
+def playback_summary(events):
+    for sample in playback_counters(events):
+        fields = ("active_ms", "consumed", "device_opens", "device_resumes",
+                  "device_warnings", *AUDIO_FAULTS)
+        counters = " ".join(f"{k}={sample[k]}" for k in fields if k in sample)
+        yield f"  {sample.get('pack', '?')} r{sample.get('revision', '?')} {counters}"
+
+
+def slow_intervals(events):
+    """Compare continuous health samples, including time spent in musical rests."""
+    previous = worst = None
+    count = 0
+    for row in events:
+        event = row["event"]
+        if event in ("pause", "interrupt", "resume", "stopped", "suspended",
+                     "failure", "output_confirmed"):
+            previous = None
+        if event != "health":
+            continue
+        data = row.get("value")
+        if not isinstance(data, dict) or type(data.get("active_ms")) is not int:
+            previous = None
+            continue
+        current = (row["elapsed_ms"], data["active_ms"], data.get("pack"), data.get("revision"))
+        if previous and current[2:] == previous[2:]:
+            wall, active = current[0] - previous[0], current[1] - previous[1]
+            # Exclude short intervals. A delayed driver can make small forward
+            # steps forever without ever reporting a single buffer underrun.
+            if wall >= 30_000 and active * 5 < wall * 4:
+                count += 1
+                if worst is None or active * worst[0] < worst[1] * wall:
+                    worst = (wall, active)
+        previous = current
+    return (count, *worst) if worst else None
+
+
 def inspect(path):
     events = []
     errors = []
@@ -28,11 +95,25 @@ def inspect(path):
     if names[:1] != ["start"]:
         errors.append("no start")
     if names[-1:] != ["exit"]:
-        errors.append("open session or unclean exit")
-    if any(e["event"].endswith(("_error", "_timeout", "_failed"))
+        errors.append(OPEN)
+    if any((e["event"] == "failure" or e["event"].endswith(("_error", "_timeout", "_failed")))
            and not (e["event"] == "asset_failed" and e.get("value") == 0)
            for e in events):
         errors.append("recorded playback failure")
+    faults = set()
+    for row in events:
+        if row["event"] not in METRICS or not isinstance(row.get("value"), dict):
+            continue
+        for field in AUDIO_FAULTS:
+            counter = row["value"].get(field, 0)
+            if type(counter) is not int or counter < 0:
+                errors.append(f"invalid {field} at event {row.get('seq')}")
+            elif counter > 0:
+                faults.add(field)
+    errors.extend(sorted(faults))
+    if delay := slow_intervals(events):
+        count, wall, active = delay
+        errors.append(f"slow playback x{count}, worst {active}/{wall} ms")
     return events, errors
 
 
@@ -91,15 +172,24 @@ def main():
     parser.add_argument("--pause", action="store_true")
     parser.add_argument("--sounds", action="store_true", help="count rendered events and summarize pre-mix levels")
     parser.add_argument("--timeline", action="store_true")
+    parser.add_argument("--live", action="store_true", help="allow the last journal to be open")
     parser.add_argument("--strict-assets", action="store_true", help="require original recordings, including ambience")
     args = parser.parse_args()
-    paths = args.paths or [Path(os.environ["LOCALAPPDATA"]) / "IGMP/dev/diagnostics"]
+    paths = args.paths or [default_logs(os.name, os.environ)]
     files = [f for p in paths for f in (sorted(p.glob("*.jsonl")) if p.is_dir() else [p])]
     if not files:
         parser.error("no journal files")
     failed = False
     for path in files:
+        if not path.is_file():
+            parser.error(f"journal not found: {path}")
         events, errors = inspect(path)
+        live = args.live and path == files[-1] and OPEN in errors
+        if live:
+            errors.remove(OPEN)
+        shared = any(e["event"] in ("output_confirmed", "prepared_resources") for e in events)
+        if shared and args.strict_assets:
+            errors.append("cannot establish recording provenance from shared journals")
         if args.gap is not None:
             errors += check_test(events, args.gap, args.pause)
         fallback = sum(e["event"] == "ambient_synth" for e in events)
@@ -113,8 +203,15 @@ def main():
                 (e["event"] == "source" and e.get("value") == 0) for e in events):
             errors.append("non-catalog music")
         failed |= bool(errors)
-        print(path.name, len(events), "events", ", ".join(errors) or "OK")
-        if args.sounds:
+        status = "OPEN" if live else "OK"
+        print(path.name, len(events), "events", ", ".join(errors) or status)
+        for line in playback_summary(events):
+            print(line)
+        if args.sounds and shared:
+            starts = sum(len(e["value"]) for e in events
+                         if e["event"] == "voices" and isinstance(e.get("value"), list))
+            print(f"  {starts} voice starts")
+        elif args.sounds:
             for row in sound_summary(events):
                 print(row)
         if args.timeline:
