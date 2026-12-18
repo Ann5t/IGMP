@@ -15,7 +15,7 @@ IGMP 的灵感来自一次切出游戏后的偶然体验。人已经回去工作
 
 ## 第一次听
 
-本分支与独立的 `IGMP-Soundscapes` 开发工作区配套。公开默认库尚未启用。已有本机试听版可直接打开，选择一个声景，若有使用说明则确认。选中后先准备足够开播的文件，再在后台补齐。下载中断时会尝试续传，网络恢复后也可以在设置中点「补齐资源」。首次只听 S10 不会请求 Minecraft 音频。
+游戏规则和背景由 [IGMP-Soundscapes 声景库](https://github.com/Ann5t/IGMP-Soundscapes) 独立维护。当前可从源码生成本地目录，应用内的公开默认库尚未启用。已有本机试听版可直接打开，选择一个声景，若有使用说明则确认。选中后先准备足够开播的文件，再在后台补齐。下载中断时会尝试续传，网络恢复后也可以在设置中点「补齐资源」。首次只听 S10 不会请求 Minecraft 音频。
 
 - **湖畔**　世界、天气、版本和附近的声源共同影响播放。默认保留曲间留白，音乐暂歇时仍可能听到环境音。切回时继续上次世界并重新选曲。
 - **舞台**　开场从序曲开始，旋律、和声和鼓组随对局变化。切回时开新局。默认使用原创合成试听，支持自备有权使用的分轨。
@@ -23,12 +23,17 @@ IGMP 的灵感来自一次切出游戏后的偶然体验。人已经回去工作
 
 ## 在源码工作区运行
 
-将两个匹配的工作区放在同一父目录。需要 Rust stable 和 Python 3.11+。Windows 还需要 MSVC 构建工具。首次编译需要取得依赖。下面的试听命令禁止外部资源请求。
+从一个空目录开始，将两个仓库放在同一父目录。需要 Git、Rust stable 和 Python 3.11+。Windows 还需要 MSVC 构建工具。首次编译需要取得依赖。下面的试听命令禁止外部资源请求。
+
+以下命令使用本机默认编译目标，试听数据单独保存在播放器的 `lab/first/`。若设置过 `CARGO_BUILD_TARGET` 或 Cargo 的 `build.target`，请在未指定这些选项的环境中运行，避免误用其他构建产物。
 
 ```sh
+git clone https://github.com/Ann5t/IGMP.git
+git clone https://github.com/Ann5t/IGMP-Soundscapes.git
+cd IGMP
 rustup target add wasm32-unknown-unknown
 python -B ../IGMP-Soundscapes/tools/assemble.py --player . --profile preview
-cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --offline
+cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/preview --data lab/first --offline
 ```
 
 `--library` 用于明确选择自己审查过的本地目录。联网模式下 Minecraft 按说明从官方对象服务器请求所需音频。离线缺资源时可以听合成试听。仓库不含第三方游戏录音、原始录像、用户存档或发行密钥。

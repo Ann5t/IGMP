@@ -28,7 +28,7 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 
 [微软的跨文件系统指南](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems#file-storage-and-performance-across-file-systems)建议把 Linux 侧频繁读写的文件放在 WSL 文件系统中。Windows 版可以继续使用原工作区。在 Linux 的主目录另备两个经过审查的源码副本，按上一节在 Linux 内生成本地声景目录。每次只导入需要的素材，保留原有文件。
 
-- 用 `findmnt -no FSTYPE -T <目录>` 分别检查源码、Cargo 产物、声景目录、对象缓存、测试档案与日志。WSL2 下通常会看到 `ext4`，Windows 挂载盘可能显示 `9p`。仅设置 `CARGO_TARGET_DIR` 仍可能跨盘读取音频。声景打包、验证、旧版导入和本机预览脚本通过 [Cargo 元数据](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) 查找构建输出，支持默认目录、项目配置与环境变量。
+- 用 `findmnt -no FSTYPE -T <目录>` 分别检查源码、Cargo 产物、声景目录、对象缓存、测试档案与日志。WSL2 下通常会看到 `ext4`，Windows 挂载盘可能显示 `9p`。仅设置 `CARGO_TARGET_DIR` 仍可能跨盘读取音频。声景打包、验证、旧版导入和本机预览脚本通过 [Cargo 元数据](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) 查找构建输出，支持 `build.target-dir` 与 `CARGO_TARGET_DIR`。本机工具按默认目标查找可执行文件，使用这些脚本时不要设置 `build.target` 或 `CARGO_BUILD_TARGET`。
 - 下面的例子从播放器根目录启动无界面的静音输出检查。声景目录和 `lab` 目录均位于 Linux 文件系统。`IGMP_LAB_OBJECTS` 指向已有且有权使用的对象目录。若没有这些对象，可不设置该变量，记录中须注明使用的是合成试听。程序只在隔离目录中模拟接受说明。
 
 ```sh
