@@ -81,6 +81,10 @@ impl Journal {
         self.base.elapsed().as_millis() as u64
     }
     pub fn write(&mut self, event: &'static str, value: i64) -> io::Result<()> {
+        self.record(event, value.into())
+    }
+    /// Callers provide counters or approved identifiers only.
+    pub fn record(&mut self, event: &'static str, value: serde_json::Value) -> io::Result<()> {
         self.seq += 1;
         let line = json!({
             "schema":1,"build":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,

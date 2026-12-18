@@ -6,6 +6,7 @@ version.workspace=true
 [lib]
 crate-type=["rlib","cdylib"]
 [dependencies]
+igmp-journal = { path = "../journal" }
 fastrand = "2"
 lewton = "0.10.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

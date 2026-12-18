@@ -1,0 +1,248 @@
+//! Headless software-renderer checks against the actual shared Slint component.
+use super::binding::apply;
+use super::view::Player;
+use igmp_player::{
+    catalog::{Glyph, Notice, OptionSpec, OptionValue},
+    transport::{Consent, Entry, Phase, Playing, Progress, Snapshot},
+};
+use igmp_protocol::{Display, Settings, Text};
+use slint::{
+    ComponentHandle,
+    platform::{
+        Platform, PointerEventButton, WindowAdapter, WindowEvent,
+        software_renderer::MinimalSoftwareWindow,
+    },
+};
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
+
+struct Headless(Rc<MinimalSoftwareWindow>, Rc<Cell<u64>>);
+impl Platform for Headless {
+    fn duration_since_start(&self) -> Duration {
+        Duration::from_millis(self.1.get())
+    }
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+fn capture(w: &MinimalSoftwareWindow, name: &str, width: u32, height: u32) {
+    slint::platform::update_timers_and_animations();
+    let shot = w.take_snapshot().unwrap();
+    assert_eq!((shot.width(), shot.height()), (width, height));
+    if let Some(path) = std::env::var_os("IGMP_TEST_SNAPSHOTS") {
+        let dir = PathBuf::from(path);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = std::fs::File::create(dir.join(format!("{width}-{name}.png"))).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(shot.as_bytes())
+            .unwrap();
+    }
+}
+
+#[test]
+fn four_layouts_use_the_same_touch_targets() {
+    let window = MinimalSoftwareWindow::new(Default::default());
+    let clock = Rc::new(Cell::new(0));
+    slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
+    let v = Player::new().unwrap();
+    v.show().unwrap();
+    let click = |x, y| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        slint::platform::update_timers_and_animations();
+    };
+    let confirmations = Rc::new(Cell::new(0));
+    let clicked = confirmations.clone();
+    v.on_confirm(move || clicked.set(clicked.get() + 1));
+    let mut base = Snapshot {
+        zh: true,
+        volume: 70,
+        effects: 100,
+        keep_open: true,
+        ..Snapshot::default()
+    };
+    // Optional real paired catalog; otherwise run using game-independent fixtures.
+    let mut art = [None, None];
+    if let Some(root) = std::env::var_os("IGMP_TEST_CATALOG") {
+        let dir = PathBuf::from(root);
+        let store =
+            crate::source::configure(&dir.join("test-ui"), Some(&dir), true, vec![]).unwrap();
+        let token = igmp_player::store::Cancel::default();
+        let index = store.refresh(&token).unwrap();
+        for (i, r) in index.catalog().items().into_iter().take(2).enumerate() {
+            base.items.push(Entry {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                revision: r.revision,
+                bytes: r.download_bytes,
+                installed: false,
+                update: false,
+                supported: true,
+                rollback: false,
+            });
+            let offer = store
+                .offer(
+                    &index,
+                    &Default::default(),
+                    &r.id,
+                    igmp_player::library::Target::Play,
+                )
+                .unwrap();
+            let p = offer.prepare(r.terms().as_deref(), &token).unwrap();
+            let key = p.manifest().artwork.keys().next().unwrap();
+            let pair = [
+                p.artwork(key, false, true, &token).unwrap(),
+                p.artwork(key, true, true, &token).unwrap(),
+            ];
+            art[i] = Some((
+                pair,
+                p.manifest().artwork[key].glyph,
+                p.manifest().settings.clone(),
+                r.notice.clone(),
+                p.manifest().attribution.clone(),
+            ));
+        }
+    } else {
+        for (i, name) in ["River valley", "Night session"].iter().enumerate() {
+            base.items.push(Entry {
+                id: format!("fixture-{i}"),
+                title: Text::new(*name, "本地试听声景"),
+                revision: 1,
+                bytes: 1_500_000,
+                installed: false,
+                update: false,
+                supported: true,
+                rollback: false,
+            });
+        }
+    }
+    let (title, notice) = (
+        &base.items[0].title,
+        art[0].as_ref().and_then(|a| a.3.clone()).unwrap_or(Notice {
+            version: 1,
+            text: Text::new(
+                "Use only files you are allowed to play.",
+                "请确认你可以使用这些音频。",
+            ),
+            links: vec![],
+        }),
+    );
+    let mut terms = base.clone();
+    terms.consent = Some(Consent {
+        ticket: 1,
+        title: title.clone(),
+        notice,
+    });
+    for (width, height) in [(1366, 768), (740, 360), (900, 1200), (390, 844), (300, 240)] {
+        window.set_size(slint::PhysicalSize::new(width, height));
+        let small = width.min(height) < 600;
+        v.set_mobile(small);
+        v.set_panel(1);
+        apply(&v, None, &base);
+        capture(&window, "library", width, height);
+        apply(&v, Some(&base), &terms);
+        capture(&window, "terms", width, height);
+        let count = confirmations.get();
+        let confirm_y = height as f32 - 32. - if small { 42. } else { 0. };
+        let center = if width >= 920 && height >= 450 {
+            width as f32 * 0.94 - 257.
+        } else {
+            width as f32 / 2.
+        };
+        click(center + 48., confirm_y);
+        assert_eq!(confirmations.get(), count + 1, "consent visible at {width}");
+        for (i, a) in art.iter().enumerate() {
+            let entry = &base.items[i];
+            let options = a.as_ref().map(|a| a.2.clone()).unwrap_or_else(|| {
+                vec![OptionSpec {
+                    key: "test".into(),
+                    label: Text::new("Light", "光照"),
+                    values: vec![OptionValue {
+                        value: "auto".into(),
+                        label: Text::new("Auto", "自动"),
+                    }],
+                }]
+            });
+            let current = Playing {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                attribution: a.as_ref().and_then(|a| a.4.clone()),
+                revision: 1,
+                next: Text::new("Next", "下一项"),
+                options,
+                settings: Settings::new(),
+                imports: Some("example".into()),
+                display: Display {
+                    title: if i == 0 {
+                        Text::new("Mice On Venus", "Mice On Venus")
+                    } else {
+                        Text::new("Disco / Heartsteel / Jazz", "迪斯科 / 心之钢 / 爵士乐")
+                    },
+                    detail: if i == 0 {
+                        Text::new("Evening", "平原 · 日落 · 晴")
+                    } else {
+                        Text::new("Stage 3–2", "第 3 阶段 · 第 2 回合")
+                    },
+                    background: "scene".into(),
+                },
+                artwork: a.as_ref().map(|a| a.0[usize::from(height > width)].clone()),
+                glyph: a.as_ref().map_or(Glyph::Wave, |a| a.1),
+            };
+            let mut s = base.clone();
+            s.current = Some(current);
+            s.phase = Phase::Playing;
+            s.progress = Progress {
+                done: 43,
+                total: 80,
+                missing: 0,
+            };
+            apply(&v, None, &s);
+            if let Some(note) = a.as_ref().and_then(|a| a.4.as_ref()) {
+                assert_eq!(v.get_attribution(), note.get(s.zh));
+            }
+            if a.is_some() {
+                assert!(v.get_still().size().width > 0);
+            }
+            v.set_controls(true);
+            capture(&window, &format!("home-{i}"), width, height);
+            let key = if small { 48.0 } else { 60.0 };
+            let edge = if small { 42.0 } else { 0.0 }
+                + if height < 400 {
+                    10.0
+                } else if height > width {
+                    (height as f32 * 0.07).min(64.0)
+                } else {
+                    24.0
+                };
+            let y = height as f32 - edge - key / 2.0 - 6.;
+            click(width as f32 / 2.0 + key + 18., y);
+            assert_eq!(v.get_panel(), 2, "settings button at {width}");
+            capture(&window, &format!("settings-{i}"), width, height);
+            if i == 1 {
+                v.set_panel(4);
+                capture(&window, "about", width, height);
+                assert!(v.invoke_back());
+                assert_eq!(v.get_panel(), 2, "return to settings at {width}");
+            }
+            assert!(v.invoke_back());
+            click(width as f32 / 2.0 - key - 18., y);
+            assert_eq!(v.get_panel(), 3, "volume button at {width}");
+            if i == 0 {
+                capture(&window, "levels", width, height);
+            }
+            assert!(v.invoke_back());
+            slint::platform::update_timers_and_animations();
+            clock.set(clock.get() + 3150);
+            slint::platform::update_timers_and_animations();
+            assert!(!v.get_controls(), "the player should settle at {width}");
+            capture(&window, &format!("idle-{i}"), width, height);
+            click(45., 90.);
+            assert!(v.get_controls());
+        }
+    }
+}

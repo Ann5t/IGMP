@@ -230,6 +230,11 @@ impl Mixer {
     pub fn next(&self) -> Option<u64> {
         self.queue.front().map(|(t, _)| *t)
     }
+    /// Ambient sounds may play during a musical rest. The transport and
+    /// lock screen should not change track whenever an effect starts.
+    pub fn music_active(&self) -> bool {
+        self.voices.iter().any(|v| v.bus == Bus::Music)
+    }
     pub fn active(&self) -> usize {
         self.voices.len()
     }
@@ -434,6 +439,25 @@ mod tests {
             balance: [1.; 2],
             motion: vec![],
         }
+    }
+    #[test]
+    fn short_effects_and_continuous_beds_preserve_a_musical_rest() {
+        let mut m = Mixer::new(48_000);
+        let mut rain = voice("bed", 0.2);
+        rain.bus = Bus::Effects;
+        let mut effect = voice("water", 0.1);
+        effect.mode = Mode::Shot;
+        effect.bus = Bus::Effects;
+        m.voices.extend([rain, effect]);
+        assert!(m.audible());
+        assert!(!m.music_active());
+        m.voices.push(voice("melody", 0.3));
+        assert!(m.music_active());
+        m.queue
+            .push_back((0, Command::Stop("melody".into(), 0, Vec::new())));
+        assert_eq!(m.render(480, &mut vec![]), 480);
+        assert!(m.audible());
+        assert!(!m.music_active());
     }
     #[test]
     fn synchronized_change_800_frames_inside_the_fourth_block() {

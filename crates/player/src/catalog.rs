@@ -19,6 +19,7 @@ pub const CAPABILITIES: &[&str] = &[
     "loops-1",
     "frames-1",
     "art-1",
+    "attribution-1",
     "imports-1",
     "objects-1",
 ];
@@ -262,9 +263,25 @@ pub struct Asset {
     #[serde(default)]
     pub title: Text,
 }
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Glyph {
+    Sun,
+    Moon,
+    Sunrise,
+    Sunset,
+    Rain,
+    Lightning,
+    #[default]
+    #[serde(other)]
+    Wave,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Artwork {
+    #[serde(default)]
+    pub glyph: Glyph,
     pub wide: Blob,
     pub tall: Blob,
 }
@@ -310,6 +327,9 @@ pub struct Manifest {
     #[serde(default)]
     pub settings: Vec<OptionSpec>,
     pub next: Text,
+    /// Informational credit for About. It never grants or requests consent.
+    #[serde(default)]
+    pub attribution: Option<Text>,
     /// Declared resources for low priority fetching after the first block.
     #[serde(default)]
     pub preload: Vec<String>,
@@ -327,6 +347,9 @@ impl Manifest {
             || self.preload.len() > 4096
             || self.preload.iter().any(|id| !self.assets.contains_key(id))
             || !label(&self.next, 96)
+            || self.attribution.as_ref().is_some_and(|credit| {
+                !label(credit, 2048) || !r.required.iter().any(|name| name == "attribution-1")
+            })
         {
             return Err(Error::Invalid("manifest limits"));
         }

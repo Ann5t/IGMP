@@ -1,0 +1,307 @@
+//! Platform interface. The callback consumes already mixed stereo frames.
+//! A bounded return queue keeps buffer allocation and deallocation on the worker.
+use crate::{Error, Result};
+use crossbeam_channel::{Receiver, Sender, bounded};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
+    thread::Thread,
+};
+
+pub const RATE: u32 = 48000;
+pub(crate) const BLOCK: usize = 2400;
+const BUFFERS: usize = 4;
+
+pub trait Stream {
+    fn pause(&self) -> Result<()>;
+    fn resume(&self) -> Result<()>;
+}
+pub type OpenDevice = Box<dyn FnMut(Reader) -> Result<Box<dyn Stream>> + Send>;
+
+struct State {
+    owner: Thread,
+    failed: AtomicBool,
+    drained: AtomicBool,
+    quiet: AtomicBool,
+    played: AtomicU64,
+    missing: AtomicU64,
+    underruns: AtomicU64,
+    priority_denied: AtomicU64,
+    volume: AtomicU8,
+}
+#[derive(Clone)]
+pub struct Fault(Arc<State>);
+impl Fault {
+    /// CPAL reports certain recoverable errors even when the stream survives.
+    pub fn underrun(&self) {
+        self.0.underruns.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn priority_denied(&self) {
+        self.0.priority_denied.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn signal(&self) {
+        self.0.failed.store(true, Ordering::Release);
+        self.0.owner.unpark();
+    }
+}
+/// The platform owns this endpoint. It is never cloned or shared with a guest.
+pub struct Reader {
+    state: Arc<State>,
+    rx: Receiver<Vec<f32>>,
+    recycle: Sender<Vec<f32>>,
+    current: Vec<f32>,
+    cursor: usize,
+    // Linear device-rate conversion carries fractional phase across callbacks.
+    phase: u64,
+    left: Option<[f32; 2]>,
+    right: Option<[f32; 2]>,
+}
+
+impl Reader {
+    pub fn fault(&self) -> Fault {
+        Fault(self.state.clone())
+    }
+    #[inline]
+    fn pull(&mut self) -> Option<[f32; 2]> {
+        if self.cursor == self.current.len() {
+            let Ok(next) = self.rx.try_recv() else {
+                return None;
+            };
+            self.current = next;
+            self.cursor = 0;
+        }
+        let frame = [self.current[self.cursor], self.current[self.cursor + 1]];
+        self.cursor += 2;
+        if self.cursor == self.current.len() {
+            let n = (self.cursor / 2) as u64;
+            self.cursor = 0;
+            let _ = self.recycle.try_send(std::mem::take(&mut self.current));
+            self.state.played.fetch_add(n, Ordering::Release);
+            self.state.owner.unpark();
+        }
+        Some(frame)
+    }
+    #[inline]
+    fn sample(&mut self, rate: u32) -> Option<[f32; 2]> {
+        if rate == RATE {
+            return self.pull();
+        }
+        if self.left.is_none() {
+            self.left = self.pull();
+        }
+        let a = self.left?;
+        if self.right.is_none() {
+            self.right = self.pull();
+        }
+        let b = self.right.unwrap_or(a);
+        let f = self.phase as f32 / rate as f32;
+        let v = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        self.phase += u64::from(RATE);
+        while self.phase >= u64::from(rate) {
+            self.phase -= u64::from(rate);
+            self.left = self.right.take();
+            if self.phase >= u64::from(rate) {
+                self.right = self.pull();
+            }
+        }
+        Some(v)
+    }
+    /// No simulation, file I/O, locks, user code or system callbacks in the loop.
+    /// For surround devices only the front stereo pair is used.
+    pub fn fill<T: Copy>(
+        &mut self,
+        out: &mut [T],
+        rate: u32,
+        channels: usize,
+        convert: impl Fn(f32) -> T,
+    ) {
+        let zero = convert(0.);
+        if channels == 0
+            || !(8000..=384000).contains(&rate)
+            || self.state.quiet.load(Ordering::Acquire)
+        {
+            out.fill(zero);
+            return;
+        }
+        let volume = f32::from(self.state.volume.load(Ordering::Relaxed)) / 100.;
+        let mut chunks = out.chunks_exact_mut(channels);
+        let mut missing = 0;
+        for frame in chunks.by_ref() {
+            if let Some([l, r]) = self.sample(rate) {
+                if channels == 1 {
+                    frame[0] = convert((l + r) * 0.5 * volume);
+                } else {
+                    frame[0] = convert(l * volume);
+                    frame[1] = convert(r * volume);
+                    frame[2..].fill(zero);
+                }
+            } else {
+                frame.fill(zero);
+                missing += 1;
+            }
+        }
+        chunks.into_remainder().fill(zero);
+        if missing > 0 && !self.state.drained.load(Ordering::Acquire) {
+            self.state.missing.fetch_add(missing, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Owned entirely by the render worker. Submitted buffers are not counted as
+/// heard until the callback actually releases them into the recycle queue.
+pub(crate) struct Pipe {
+    state: Arc<State>,
+    tx: Sender<Vec<f32>>,
+    recycle: Receiver<Vec<f32>>,
+    spare: Vec<Vec<f32>>,
+    submitted: u64,
+    stream: Option<Box<dyn Stream>>,
+}
+impl Pipe {
+    pub fn new(volume: u8) -> (Self, Reader) {
+        let (tx, rx) = bounded(BUFFERS);
+        let (back, recycle) = bounded(BUFFERS);
+        let state = Arc::new(State {
+            owner: std::thread::current(),
+            failed: false.into(),
+            drained: false.into(),
+            quiet: false.into(),
+            played: 0.into(),
+            missing: 0.into(),
+            underruns: 0.into(),
+            priority_denied: 0.into(),
+            volume: volume.into(),
+        });
+        let reader = Reader {
+            state: state.clone(),
+            rx,
+            recycle: back,
+            current: Vec::new(),
+            cursor: 0,
+            phase: 0,
+            left: None,
+            right: None,
+        };
+        let spare = (0..BUFFERS)
+            .map(|_| Vec::with_capacity(2 * BLOCK))
+            .collect();
+        (
+            Self {
+                state,
+                tx,
+                recycle,
+                spare,
+                submitted: 0,
+                stream: None,
+            },
+            reader,
+        )
+    }
+    pub fn attach(&mut self, stream: Box<dyn Stream>) {
+        self.stream = Some(stream);
+    }
+    pub fn reserve(&mut self) -> Option<Vec<f32>> {
+        self.spare.pop().or_else(|| self.recycle.try_recv().ok())
+    }
+    pub fn send(&mut self, buffer: Vec<f32>) -> Result<()> {
+        if buffer.is_empty() {
+            self.spare.push(buffer);
+            return Ok(());
+        }
+        let n = (buffer.len() / 2) as u64;
+        self.tx.try_send(buffer).map_err(|_| Error::Device)?;
+        self.submitted += n;
+        Ok(())
+    }
+    pub fn consumed(&self) -> u64 {
+        self.state.played.load(Ordering::Acquire)
+    }
+    pub fn queued(&self) -> u64 {
+        self.submitted.saturating_sub(self.consumed())
+    }
+    pub fn underruns(&self) -> u64 {
+        self.state.underruns.load(Ordering::Relaxed)
+    }
+    pub fn priority_denied(&self) -> u64 {
+        self.state.priority_denied.load(Ordering::Relaxed)
+    }
+    pub fn missing(&self) -> u64 {
+        self.state.missing.load(Ordering::Relaxed)
+    }
+    pub fn failed(&self) -> bool {
+        self.state.failed.load(Ordering::Acquire)
+    }
+    pub fn drained(&self, yes: bool) {
+        self.state.drained.store(yes, Ordering::Release);
+    }
+    pub fn volume(&self, v: u8) {
+        self.state.volume.store(v.min(100), Ordering::Relaxed);
+    }
+    pub fn pause(&self) -> Result<()> {
+        self.state.quiet.store(true, Ordering::Release);
+        if let Some(s) = &self.stream {
+            s.pause()?;
+        }
+        Ok(())
+    }
+    pub fn resume(&self) -> Result<()> {
+        if let Some(s) = &self.stream {
+            s.resume()?;
+        }
+        self.state.quiet.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        self.state.quiet.store(true, Ordering::Release);
+        drop(self.stream.take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn submitted_is_not_played_and_pause_does_not_drain() {
+        let (mut p, mut r) = Pipe::new(50);
+        let mut block = p.reserve().unwrap();
+        block.extend([0.8, -0.8, 0.2, -0.2]);
+        p.send(block).unwrap();
+        assert_eq!(p.queued(), 2);
+        assert_eq!(p.consumed(), 0);
+        let mut out = [0f32; 2];
+        p.pause().unwrap();
+        r.fill(&mut out, 48000, 2, |v| v);
+        assert_eq!(p.consumed(), 0);
+        p.resume().unwrap();
+        r.fill(&mut out, 48000, 2, |v| v);
+        assert_eq!(out, [0.4, -0.4]);
+        assert_eq!(p.consumed(), 0);
+        r.fill(&mut out, 48000, 2, |v| v);
+        assert_eq!(out, [0.1, -0.1]);
+        assert_eq!(p.consumed(), 2);
+        r.fill(&mut out, 48000, 2, |v| v);
+        assert_eq!(p.missing(), 1);
+        p.drained(true);
+        r.fill(&mut out, 48000, 2, |v| v);
+        assert_eq!(p.missing(), 1);
+    }
+    #[test]
+    fn callbacks_span_block_boundaries_even_at_another_device_rate() {
+        let (mut p, mut r) = Pipe::new(100);
+        for samples in [[0., 0., 0.25, 0.25], [0.5, 0.5, 0.75, 0.75]] {
+            let mut buf = p.reserve().unwrap();
+            buf.extend(samples);
+            p.send(buf).unwrap();
+        }
+        let mut out = [0f32; 8];
+        for part in out.chunks_mut(3) {
+            r.fill(part, 96000, 1, |v| v);
+        }
+        assert_eq!(out, [0., 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.75]);
+        assert_eq!(p.consumed(), 4);
+    }
+}

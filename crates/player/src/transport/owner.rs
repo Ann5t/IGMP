@@ -1,0 +1,663 @@
+use super::deck::Deck;
+use super::*;
+use crate::library::Offer;
+use std::time::Instant;
+
+#[derive(Default)]
+struct Task {
+    ticket: u64,
+    cancel: Cancel,
+}
+impl Task {
+    fn restart(&mut self) -> (u64, Cancel) {
+        self.cancel.cancel();
+        self.cancel = Cancel::default();
+        self.ticket += 1;
+        (self.ticket, self.cancel.clone())
+    }
+}
+
+pub(super) struct Owner {
+    store: Store,
+    profile: Profile,
+    journal: Journal,
+    open: OpenDevice,
+    mail: Mailbox,
+    index: Option<Index>,
+    view: Snapshot,
+    dirty: bool,
+    paused: bool,
+    chosen: Option<Offer>,
+    active: Option<Deck>,
+    previous: Option<Deck>,
+    trial: bool,
+    select: Task,
+    fetch: Task,
+    image: Task,
+    refresh: Cancel,
+    portrait: bool,
+    assets: Vec<String>,
+    seen_events: u64,
+    chosen_at: Instant,
+    last_save: Instant,
+}
+impl Owner {
+    pub fn new(
+        store: Store,
+        profile: Profile,
+        journal: Journal,
+        open: OpenDevice,
+        mail: Mailbox,
+        zh: bool,
+    ) -> Self {
+        let index = store.cached().ok();
+        let view = Snapshot {
+            last: profile.active.clone(),
+            volume: profile.volume.unwrap_or(70).min(100),
+            effects: profile.effects.unwrap_or(100).min(100),
+            zh: profile.zh.unwrap_or(zh),
+            keep_open: profile.keep_open.unwrap_or(true),
+            auto_open: profile.auto_open,
+            cached: index.is_some(),
+            ..Snapshot::default()
+        };
+        Self {
+            store,
+            profile,
+            journal,
+            open,
+            mail,
+            index,
+            view,
+            dirty: true,
+            paused: false,
+            chosen: None,
+            active: None,
+            previous: None,
+            trial: false,
+            select: Task::default(),
+            fetch: Task::default(),
+            image: Task::default(),
+            refresh: Cancel::default(),
+            portrait: false,
+            assets: vec![],
+            seen_events: 0,
+            chosen_at: Instant::now(),
+            last_save: Instant::now(),
+        }
+    }
+    fn log(&mut self, event: &'static str, value: serde_json::Value) {
+        if self.journal.record(event, value).is_err() {
+            self.view.problem = Some(Problem::Storage);
+            self.dirty = true;
+        }
+    }
+    fn problem(&mut self, e: &Error) {
+        let code = Problem::from(e);
+        self.view.problem = Some(code);
+        self.log(
+            "failure",
+            json!({"kind":format!("{code:?}"),"ticket":self.select.ticket}),
+        );
+        self.dirty = true;
+    }
+    fn entries(&mut self) {
+        let Some(i) = &self.index else { return };
+        self.view.catalog_sequence = i.catalog().sequence;
+        self.view.items = i
+            .catalog()
+            .items()
+            .iter()
+            .map(|r| {
+                let installed = self.profile.installed.get(&r.id);
+                Entry {
+                    id: r.id.clone(),
+                    title: r.title.clone(),
+                    revision: r.revision,
+                    bytes: r.download_bytes,
+                    installed: installed.is_some(),
+                    supported: i.catalog().allows(r),
+                    update: installed.is_some_and(|p| p.current.revision < r.revision),
+                    rollback: installed.is_some_and(|p| p.previous.is_some()),
+                }
+            })
+            .collect();
+        self.dirty = true;
+    }
+    fn refresh(&mut self) {
+        if self.view.refreshing {
+            return;
+        }
+        self.view.refreshing = true;
+        self.view.problem = None;
+        self.dirty = true;
+        self.log("library_request", json!(0));
+        jobs::index(self.store.clone(), self.mail.clone(), self.refresh.clone());
+    }
+    fn snapshot_metrics(&mut self, event: &'static str) {
+        let Some(d) = &self.active else { return };
+        let m = d.session.metrics();
+        self.log(event,json!({"pack":d.session.package().release().id,"revision":d.session.package().release().revision,
+            "active_ms":d.session.elapsed_ms(),"consumed":d.frames(),"missing_frames":d.missed(),"device_warnings":d.underruns()+d.priority_denied(),
+            "device_underruns":d.underruns(),"priority_denied":d.priority_denied(),
+            "silent":m.silent,"rendered":m.rendered,"clipped":m.clipped,"events":m.events,
+            "wakes":m.wakeups,"logic_us":m.logic_us,"longest_us":m.logic_max_us,"rejected":m.rejected}));
+    }
+    fn save(&mut self) {
+        if self.trial {
+            return;
+        }
+        if let Some(d) = &mut self.active
+            && let Err(e) = d.save(&mut self.profile)
+        {
+            self.problem(&e);
+        }
+        self.last_save = Instant::now();
+    }
+    fn abort(&mut self) {
+        if self.view.loading.is_some() || self.view.consent.is_some() {
+            self.log("selection_cancel", json!(self.select.ticket));
+        }
+        self.select.restart();
+        self.chosen = None;
+        self.view.loading = None;
+        self.view.consent = None;
+        if self.trial {
+            self.active = self.previous.take();
+            self.paused = self.active.as_ref().is_some_and(Deck::paused);
+            self.trial = false;
+            self.seen_events = 0;
+        }
+        self.dirty = true;
+    }
+    fn choose(&mut self, id: String, mode: Target) -> Result<()> {
+        self.abort();
+        self.view.problem = None;
+        if mode == Target::Play && self.view.current.as_ref().is_some_and(|v| v.id == id) {
+            return self.resume();
+        }
+        if self.view.current.as_ref().is_some_and(|v| v.id == id) {
+            self.save();
+        }
+        let index = self.index.as_ref().ok_or(Error::Network)?;
+        let offer = self.store.offer(index, &self.profile, &id, mode)?;
+        let release = offer.release();
+        let ticket = self.select.ticket;
+        self.chosen_at = Instant::now();
+        self.log("selection",json!({"ticket":ticket,"id":release.id,"revision":release.revision,"confirmation":offer.needs_consent()}));
+        if offer.needs_consent() {
+            self.view.consent = Some(Consent {
+                ticket,
+                title: release.title.clone(),
+                notice: release.notice.clone().ok_or(Error::Consent)?,
+            });
+            self.chosen = Some(offer);
+        } else {
+            self.view.loading = Some(id);
+            jobs::prepare(
+                ticket,
+                offer,
+                None,
+                self.select.cancel.clone(),
+                self.mail.clone(),
+            );
+        }
+        Ok(())
+    }
+    fn confirm(&mut self, ticket: u64) {
+        if ticket != self.select.ticket {
+            return;
+        }
+        if let Some(offer) = self.chosen.take() {
+            let terms = offer.release().terms();
+            self.view.loading = Some(offer.release().id.clone());
+            self.view.consent = None;
+            self.chosen_at = Instant::now();
+            self.log("consent", json!(ticket));
+            jobs::prepare(
+                ticket,
+                offer,
+                terms,
+                self.select.cancel.clone(),
+                self.mail.clone(),
+            );
+            self.dirty = true;
+        }
+    }
+    fn prepared(&mut self, ticket: u64, ready: Result<Box<Session>>) {
+        if ticket != self.select.ticket {
+            return;
+        }
+        match ready {
+            Ok(mut s) => {
+                if self
+                    .index
+                    .as_ref()
+                    .is_none_or(|i| !i.catalog().allows(s.package().release()))
+                {
+                    self.abort();
+                    self.problem(&Error::Incompatible);
+                    return;
+                }
+                s.set_effects(self.view.effects);
+                self.log(
+                    "prepared",
+                    json!({"ticket":ticket,"elapsed_ms":self.chosen_at.elapsed().as_millis()}),
+                );
+                self.save();
+                self.snapshot_metrics("suspended");
+                self.previous = self.active.take();
+                if let Some(old) = &mut self.previous {
+                    old.flush();
+                }
+                self.active = Some(Deck::new(*s));
+                self.trial = true;
+                self.paused = false;
+            }
+            Err(e) => {
+                self.abort();
+                self.problem(&e);
+            }
+        }
+    }
+    fn commit(&mut self) -> Result<()> {
+        let d = self.active.as_mut().ok_or(Error::Cancelled)?;
+        d.session.confirm_output(&mut self.profile)?;
+        self.trial = false;
+        self.previous = None;
+        // The committed session owns its cancellation flag. Future selections
+        // must not cancel that session while their resources are being prepared.
+        self.select.cancel = Cancel::default();
+        self.view.last = self.profile.active.clone();
+        self.view.loading = None;
+        self.view.problem = None;
+        self.view.current = None;
+        self.view.progress = Progress::default();
+        self.assets.clear();
+        self.fetch.restart();
+        self.image.restart();
+        self.seen_events = 0;
+        self.last_save = Instant::now();
+        self.log("output_confirmed",json!({"ticket":self.select.ticket,"id":self.view.last,"elapsed_ms":self.chosen_at.elapsed().as_millis()}));
+        self.entries();
+        Ok(())
+    }
+    fn background(&mut self) {
+        let Some(v) = &mut self.view.current else {
+            return;
+        };
+        let Some(deck) = &self.active else { return };
+        let (id, token) = self.image.restart();
+        let key = v.display.background.clone();
+        if key.is_empty() {
+            v.artwork = None;
+            return;
+        }
+        jobs::artwork(
+            key,
+            self.portrait,
+            deck.session.package().clone(),
+            id,
+            token,
+            self.mail.clone(),
+        );
+    }
+    fn prefetch(&mut self) {
+        let Some(deck) = &self.active else { return };
+        if self.assets.is_empty() {
+            return;
+        }
+        let (id, token) = self.fetch.restart();
+        self.view.progress = Progress {
+            total: self.assets.len(),
+            ..Progress::default()
+        };
+        jobs::assets(
+            self.assets.clone(),
+            deck.session.package().clone(),
+            id,
+            token,
+            self.mail.clone(),
+        );
+        self.dirty = true;
+    }
+    fn sync_view(&mut self) {
+        let phase = if self.active.is_none() {
+            Phase::Idle
+        } else if self.paused {
+            Phase::Paused
+        } else if self.active.as_ref().is_some_and(Deck::waiting) {
+            Phase::Gap
+        } else {
+            Phase::Playing
+        };
+        if phase != self.view.phase {
+            self.view.phase = phase;
+            self.log("phase", json!(format!("{phase:?}")));
+            self.dirty = true;
+        }
+        let Some(d) = &mut self.active else { return };
+        let started = d.session.take_started();
+        let events = d.session.metrics().events;
+        if events == self.seen_events && started.is_empty() {
+            return;
+        }
+        self.seen_events = events;
+        let pending = d.session.take_prefetch();
+        let display = d.session.display();
+        let pack = d.session.package();
+        let glyph = pack
+            .manifest()
+            .artwork
+            .get(&display.background)
+            .map(|a| a.glyph)
+            .unwrap_or_default();
+        let mut change_image = false;
+        if let Some(v) = &mut self.view.current {
+            if v.display != display || &v.settings != d.session.settings() {
+                change_image = v.display.background != display.background;
+                v.display = display;
+                v.glyph = glyph;
+                v.settings = d.session.settings().clone();
+                self.dirty = true;
+            }
+        } else {
+            self.view.current = Some(Playing {
+                glyph,
+                id: pack.release().id.clone(),
+                revision: pack.release().revision,
+                title: pack.release().title.clone(),
+                next: pack.manifest().next.clone(),
+                attribution: pack.manifest().attribution.clone(),
+                options: pack.manifest().settings.clone(),
+                settings: d.session.settings().clone(),
+                artwork: None,
+                display,
+                imports: pack.imports().is_dir().then(|| pack.imports().into()),
+            });
+            change_image = true;
+            self.dirty = true;
+        }
+        if !started.is_empty() {
+            self.log("voices", json!(started));
+        }
+        if change_image {
+            self.background();
+        }
+        if !pending.is_empty() {
+            self.assets = pending;
+            self.prefetch();
+        }
+    }
+    fn pause(&mut self, system: bool) {
+        self.abort();
+        self.paused = true;
+        if let Some(d) = &mut self.active {
+            if let Err(e) = d.update_clock() {
+                self.problem(&e);
+            }
+            if let Some(d) = &mut self.active
+                && d.pause().is_err()
+            {
+                d.flush();
+            }
+        }
+        self.save();
+        self.log(if system { "interrupt" } else { "pause" }, json!(0));
+    }
+    fn resume(&mut self) -> Result<()> {
+        self.view.problem = None;
+        if let Some(d) = &mut self.active {
+            if self.paused && d.resume().is_err() {
+                d.flush();
+                d.resume()?;
+            }
+            self.paused = false;
+            self.log("resume", json!(0));
+        } else if self.view.loading.is_none() && self.view.consent.is_none() {
+            if let Some(id) = self.profile.active.clone() {
+                self.choose(id, Target::Play)?;
+            } else {
+                return Err(Error::Missing);
+            }
+        }
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.abort();
+        self.fetch.restart();
+        self.image.restart();
+        self.save();
+        self.snapshot_metrics("stopped");
+        self.active = None;
+        self.view.current = None;
+        self.view.progress = Progress::default();
+        self.paused = false;
+        self.seen_events = 0;
+    }
+    fn command(&mut self, c: Command) -> Result<()> {
+        match c {
+            Command::Refresh => self.refresh(),
+            Command::Select(id, mode) => self.choose(id, mode)?,
+            Command::FromCatalog(sequence, id, mode) => {
+                // A refresh can land after the UI submitted its last visible row.
+                if sequence == self.view.catalog_sequence {
+                    self.choose(id, mode)?;
+                }
+            }
+            Command::Confirm(ticket) => self.confirm(ticket),
+            Command::Cancel => self.abort(),
+            Command::Pause => self.pause(false),
+            Command::Interrupt => self.pause(true),
+            Command::Play => self.resume()?,
+            Command::Stop | Command::Exit => self.stop(),
+            Command::Next => {
+                self.abort();
+                if let Some(d) = &mut self.active {
+                    d.update_clock()?;
+                    d.flush();
+                    d.session.skip()?;
+                    self.log("next", json!(0));
+                }
+            }
+            Command::Setting(k, v) => {
+                self.abort();
+                if let Some(d) = &mut self.active {
+                    d.update_clock()?;
+                    d.session.change(&k, &v)?;
+                    self.log("setting", json!({"key":k,"value":v}));
+                    self.save();
+                }
+            }
+            Command::Volume(value) => {
+                self.view.volume = value.min(100);
+                if let Some(d) = &self.active {
+                    d.volume(self.view.volume);
+                }
+                self.profile.volume = Some(self.view.volume);
+                self.profile.save(&self.store)?;
+            }
+            Command::Effects(value) => {
+                self.view.effects = value.min(100);
+                if let Some(d) = &mut self.active {
+                    d.session.set_effects(self.view.effects);
+                }
+                self.profile.effects = Some(self.view.effects);
+                self.profile.save(&self.store)?;
+            }
+            Command::AutoOpen(enabled) => {
+                self.view.auto_open = enabled;
+                self.profile.auto_open = enabled;
+                self.profile.save(&self.store)?;
+            }
+            Command::KeepOpen(enabled) => {
+                self.view.keep_open = enabled;
+                self.profile.keep_open = Some(enabled);
+                self.profile.save(&self.store)?;
+            }
+            Command::Language(zh) => {
+                self.view.zh = zh;
+                self.profile.zh = Some(zh);
+                self.profile.save(&self.store)?;
+            }
+            Command::Portrait(tall) => {
+                if self.portrait != tall {
+                    self.portrait = tall;
+                    self.background();
+                }
+            }
+            Command::Retry => {
+                self.view.problem = None;
+                if self.index.is_none() || self.view.cached {
+                    self.refresh();
+                }
+                if !self.trial {
+                    self.prefetch();
+                    self.background();
+                }
+            }
+        }
+        self.dirty = true;
+        Ok(())
+    }
+
+    fn message(&mut self, msg: Message) -> bool {
+        match msg {
+            Message::Command(c) => {
+                let exit = matches!(c, Command::Exit);
+                if let Err(e) = self.command(c) {
+                    self.problem(&e);
+                }
+                if exit {
+                    return false;
+                }
+            }
+            Message::Index(result) => {
+                self.view.refreshing = false;
+                self.dirty = true;
+                match result {
+                    Ok(i) => {
+                        self.log("library",json!({"sequence":i.catalog().sequence,"releases":i.catalog().releases.len()}));
+                        if self
+                            .previous
+                            .iter()
+                            .chain(&self.active)
+                            .any(|d| !i.catalog().allows(d.session.package().release()))
+                        {
+                            self.stop();
+                            self.problem(&Error::Incompatible);
+                        } else if self
+                            .chosen
+                            .as_ref()
+                            .is_some_and(|o| !i.catalog().allows(o.release()))
+                        {
+                            self.abort();
+                            self.problem(&Error::Incompatible);
+                        }
+                        self.index = Some(i);
+                        self.view.cached = false;
+                        self.entries();
+                    }
+                    Err(e) => {
+                        self.view.cached = self.index.is_some();
+                        self.problem(&e);
+                    }
+                }
+            }
+            Message::Ready(ticket, r) => self.prepared(ticket, r),
+            Message::Download(ticket, p) if ticket == self.fetch.ticket => {
+                self.view.progress = p;
+                if p.done == p.total {
+                    let stats = self.store.stats();
+                    self.log(
+                        "prepared_resources",
+                        json!({"missing":p.missing,"total":p.total,"library":stats.library,
+                        "objects":stats.external,"bytes":stats.bytes}),
+                    );
+                }
+                self.dirty = true;
+            }
+            Message::Image(ticket, path) if ticket == self.image.ticket => {
+                if let Some(p) = &mut self.view.current {
+                    p.artwork = path;
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+    pub fn run(&mut self, rx: Receiver<Message>, mut notify: impl FnMut(Snapshot)) {
+        self.entries();
+        self.refresh();
+        if self.view.auto_open
+            && self.view.last.is_some()
+            && self.index.is_some()
+            && let Err(e) = self.resume()
+        {
+            self.problem(&e);
+        }
+        'running: loop {
+            for msg in rx.try_iter().take(32) {
+                if !self.message(msg) {
+                    break 'running;
+                }
+            }
+            let wait = match self
+                .active
+                .as_mut()
+                .map(|d| d.pump(&mut self.open, self.view.volume))
+                .transpose()
+            {
+                Ok(result) => result.flatten(),
+                Err(e) => {
+                    if self.trial {
+                        self.abort();
+                    } else {
+                        if let Some(d) = &mut self.active {
+                            d.flush();
+                        }
+                        if matches!(e, Error::Device) {
+                            self.pause(true);
+                        } else {
+                            self.stop();
+                        }
+                    }
+                    self.problem(&e);
+                    Some(Duration::ZERO)
+                }
+            };
+            if self.trial
+                && self.active.as_ref().is_some_and(Deck::pumped)
+                && let Err(e) = self.commit()
+            {
+                self.abort();
+                self.problem(&e);
+                continue;
+            }
+            if !self.trial {
+                self.sync_view();
+                if self.active.is_some()
+                    && !self.paused
+                    && self.last_save.elapsed() >= Duration::from_secs(60)
+                {
+                    self.save();
+                    self.snapshot_metrics("health");
+                }
+            }
+            if self.dirty {
+                notify(self.view.clone());
+                self.dirty = false;
+            }
+            if rx.is_empty() {
+                match wait {
+                    None => thread::park(),
+                    Some(t) if !t.is_zero() => thread::park_timeout(t),
+                    _ => {}
+                }
+            }
+        }
+        self.refresh.cancel();
+        self.log("exit", json!(0));
+    }
+}

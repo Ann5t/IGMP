@@ -118,7 +118,11 @@ pub(crate) fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
 
 /// A complete file replaces the previous file in the same directory. Never
 /// truncate the current pointer or expose an unverified partial download.
-pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic(path, |f| Ok(f.write_all(bytes)?))
+}
+
+fn write_atomic(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
     static ID: AtomicU64 = AtomicU64::new(0);
     let dir = path
         .parent()
@@ -133,19 +137,61 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
             Ok(f) => break (p, f),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         }
     };
     let result = (|| {
-        f.write_all(bytes)?;
+        write(&mut f)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&temp, path)
+        Ok(fs::rename(&temp, path)?)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }
     result
+}
+/// Bound transfer memory even on a phone preparing long sound files.
+/// The old cache entry remains visible until the final byte has been checked.
+fn copy_checked(
+    input: impl Read,
+    mut output: impl Write,
+    digest: &str,
+    size: u64,
+    cancel: &Cancel,
+) -> Result<bool> {
+    let mut reader = input.take(size.saturating_add(1));
+    let mut sha1 = Sha1::new();
+    let mut sha256 = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 64 * 1024];
+    let mut total = 0;
+    loop {
+        cancel.check()?;
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > size {
+            return Ok(false);
+        }
+        let chunk = &buf[..n];
+        if digest.len() == 40 {
+            sha1.update(chunk)
+        } else {
+            sha256.update(chunk)
+        }
+        output.write_all(chunk)?;
+    }
+    cancel.check()?;
+    if total != size {
+        return Ok(false);
+    }
+    Ok(if digest.len() == 40 {
+        format!("{:x}", sha1.finalize()) == digest
+    } else {
+        crate::catalog::hex(sha256.finish().as_ref()) == digest
+    })
 }
 fn valid_origin(url: &str) -> bool {
     url.strip_prefix("https://").is_some_and(|host| {
@@ -207,16 +253,16 @@ impl Store {
         &self.0.config
     }
 
-    fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+    fn get(&self, url: &str, cancel: &Cancel) -> Result<ureq::Body> {
         if self.config().offline {
             return Err(Error::Missing);
         }
         cancel.check()?;
-        let mut response = self.0.http.get(url).call().map_err(|_| Error::Network)?;
+        let response = self.0.http.get(url).call().map_err(|_| Error::Network)?;
         if response.status().as_u16() != 200 {
             return Err(Error::Network);
         }
-        read_limited(response.body_mut().as_reader(), limit, cancel)
+        Ok(response.into_body())
     }
     fn library_bytes(&self, relative: &str, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
         cancel.check()?;
@@ -225,7 +271,11 @@ impl Store {
             Address::Local(root) => {
                 read_limited(fs::File::open(root.join(relative))?, limit, cancel)?
             }
-            Address::Https(base) => self.get(&format!("{base}/{relative}"), limit, cancel)?,
+            Address::Https(base) => read_limited(
+                self.get(&format!("{base}/{relative}"), cancel)?.as_reader(),
+                limit,
+                cancel,
+            )?,
         };
         self.0
             .downloaded
@@ -327,28 +377,7 @@ impl Store {
         {
             return Ok(true);
         }
-        let mut file = fs::File::open(path)?.take(size + 1);
-        let mut sha1 = Sha1::new();
-        let mut sha256 = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut buf = vec![0; 64 * 1024];
-        loop {
-            cancel.check()?;
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            if digest.len() == 40 {
-                sha1.update(&buf[..n])
-            } else {
-                sha256.update(&buf[..n])
-            }
-        }
-        let actual = if digest.len() == 40 {
-            format!("{:x}", sha1.finalize())
-        } else {
-            crate::catalog::hex(sha256.finish().as_ref())
-        };
-        if actual != digest {
+        if !copy_checked(fs::File::open(path)?, io::sink(), digest, size, cancel)? {
             return Ok(false);
         }
         if let Ok(time) = meta.modified() {
@@ -359,6 +388,30 @@ impl Store {
                 .insert(path.into(), (time, size, digest.to_owned()));
         }
         Ok(true)
+    }
+    fn receive(
+        &self,
+        path: &Path,
+        input: impl Read,
+        digest: &str,
+        size: u64,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        write_atomic(path, |out| {
+            if !copy_checked(input, out, digest, size, cancel)? {
+                return Err(Error::Integrity);
+            }
+            Ok(())
+        })?;
+        self.0.downloaded.fetch_add(size, Ordering::Relaxed);
+        if let Ok(updated) = path.metadata().and_then(|m| m.modified()) {
+            self.0
+                .verified
+                .lock()
+                .unwrap()
+                .insert(path.to_owned(), (updated, size, digest.to_owned()));
+        }
+        Ok(())
     }
     pub(crate) fn blob(&self, b: &Blob, fetch: bool, cancel: &Cancel) -> Result<PathBuf> {
         if !b.valid(64 * 1024 * 1024) {
@@ -371,12 +424,25 @@ impl Store {
         if !fetch {
             return Err(Error::Missing);
         }
-        let bytes = self.library_bytes(&format!("blobs/{}", b.sha256), b.size as usize, cancel)?;
-        if bytes.len() as u64 != b.size || hash(&bytes) != b.sha256 {
-            return Err(Error::Integrity);
-        }
         cancel.check()?;
-        atomic(&target, &bytes)?;
+        self.0.transfers.fetch_add(1, Ordering::Relaxed);
+        let relative = format!("blobs/{}", b.sha256);
+        match &self.config().address {
+            Address::Local(root) => self.receive(
+                &target,
+                fs::File::open(root.join(relative))?,
+                &b.sha256,
+                b.size,
+                cancel,
+            )?,
+            Address::Https(base) => self.receive(
+                &target,
+                self.get(&format!("{base}/{relative}"), cancel)?.as_reader(),
+                &b.sha256,
+                b.size,
+                cancel,
+            )?,
+        }
         Ok(target)
     }
     pub(crate) fn object(
@@ -408,15 +474,8 @@ impl Store {
             return Err(Error::Missing);
         }
         self.0.external.fetch_add(1, Ordering::Relaxed);
-        let bytes = self.get(&format!("{origin}/{part}/{id}"), size as usize, cancel)?;
-        self.0
-            .downloaded
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        if bytes.len() as u64 != size || format!("{:x}", Sha1::digest(&bytes)) != id {
-            return Err(Error::Integrity);
-        }
-        cancel.check()?;
-        atomic(&path, &bytes)?;
+        let mut response = self.get(&format!("{origin}/{part}/{id}"), cancel)?;
+        self.receive(&path, response.as_reader(), id, size, cancel)?;
         Ok(path)
     }
 }
@@ -424,6 +483,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streaming_is_bounded_and_a_failure_cannot_replace_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("active");
+        atomic(&path, b"old version").unwrap();
+        let err = write_atomic(&path, |f| {
+            f.write_all(b"partial")?;
+            Err(Error::Io(io::ErrorKind::StorageFull.into()))
+        });
+        assert!(matches!(err, Err(Error::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"old version");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        let media = vec![42; 3 * 1024 * 1024 + 7];
+        let mut copy = Vec::new();
+        let cancel = Cancel::default();
+        let length = media.len() as u64;
+        let digest = hash(&media);
+        assert!(copy_checked(&media[..], &mut copy, &digest, length, &cancel).unwrap());
+        assert!(copy == media);
+        for size in [length - 1, length + 1] {
+            assert!(!copy_checked(&media[..], io::sink(), &digest, size, &cancel).unwrap());
+        }
+        let legacy = format!("{:x}", Sha1::digest(&media));
+        assert!(copy_checked(&media[..], io::sink(), &legacy, length, &cancel).unwrap());
+    }
     #[test]
     fn unknown_sources_are_never_contacted() {
         let tmp = tempfile::tempdir().unwrap();

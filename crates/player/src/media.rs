@@ -18,6 +18,9 @@ use std::{
 };
 
 const PCM_RATE: u32 = 24000;
+// Protect a single selection from a chain of corrupt files. Missing paths do
+// not count. There is no session-wide limit on tracks, time, or requests.
+const MAX_DECODES_PER_REQUEST: usize = 8;
 type Stream = Box<dyn Iterator<Item = f32> + Send>;
 
 pub(crate) struct Sound {
@@ -286,12 +289,16 @@ impl Request<'_> {
         let mut chosen = None;
         let mut tried_remote = false;
         let mut attempts = 0;
-        for fetch in [false, true] {
+        'sources: for fetch in [false, true] {
             if fetch && (!initial || chosen.is_some()) {
                 break;
             }
             for c in self.choices {
                 cancel.check()?;
+                if attempts == MAX_DECODES_PER_REQUEST {
+                    // Keep any usable clips that are already prepared.
+                    break 'sources;
+                }
                 let asset = package.asset(&c.asset)?;
                 if fetch {
                     match asset.source {
@@ -307,9 +314,6 @@ impl Request<'_> {
                     continue;
                 };
                 attempts += 1;
-                if attempts > 8 {
-                    return Err(Error::Budget);
-                }
                 let title = asset.title.clone();
                 if self.bed.is_some() && asset.format == Format::Encoded {
                     if let Ok(clip) = short(&path, self.rate, self.speed, 10) {

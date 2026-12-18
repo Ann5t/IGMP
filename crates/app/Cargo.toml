@@ -1,20 +1,39 @@
 [package]
+name = "igmp"
 license.workspace = true
-name="igmp"
-edition.workspace=true
-version.workspace=true
-[dependencies]
-fastrand="2"
-igmp-core={path="../core"}
-cpal="0.18.2"
-slint={version="=1.19.1",default-features=false,features=["std","backend-winit","renderer-software","software-renderer-systemfonts","compat-1-18"],optional=true}
-rodio = { version = "0.22.2", default-features = false, features = ["playback", "vorbis", "mp3", "wav", "flac"] }
+edition.workspace = true
+version.workspace = true
+autobins = false
+default-run = "igmp"
+
+[[bin]]
+name = "igmp"
+path = "src/desktop.rs"
+required-features = ["ui"]
+
+# Keep the pre-split binary available for isolated performance comparisons.
+[[bin]]
+name = "igmp-legacy"
+path = "src/main.rs"
+required-features = ["legacy"]
+
 [features]
-default=["ui"]
-ui=["dep:slint"]
+default = ["ui"]
+ui = ["dep:slint", "dep:igmp-client", "dep:igmp-player"]
+legacy = ["dep:fastrand", "dep:igmp-core", "dep:cpal", "dep:rodio"]
+
+[dependencies]
+igmp-client = { path = "../client", optional = true }
+igmp-player = { path = "../player", optional = true }
+slint = { version = "=1.19.1", default-features = false, features = ["std","backend-winit","renderer-software","software-renderer-systemfonts","compat-1-18"], optional = true }
+
+fastrand = { version = "2", optional = true }
+igmp-core = { path = "../core", optional = true }
+cpal = { version = "0.18.2", optional = true }
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "vorbis", "mp3", "wav", "flac"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys={version="0.61.2",features=["Win32_Foundation","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"]}
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation","Win32_Graphics_Gdi","Win32_System_LibraryLoader","Win32_UI_Shell","Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 png = "0.18"

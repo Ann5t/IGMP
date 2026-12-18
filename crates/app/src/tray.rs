@@ -18,7 +18,7 @@ pub struct Tray(HWND);
 pub fn restore_existing() -> bool {
     // Only contact a previous IGMP tray window in this interactive desktop.
     unsafe {
-        let hwnd = FindWindowW(w!("IgmpTray16"), w!("IGMP.Tray"));
+        let hwnd = FindWindowW(crate::ui::TRAY_CLASS, w!("IGMP.Tray"));
         if hwnd.is_null() {
             return false;
         }
@@ -47,7 +47,7 @@ impl Tray {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(dispatch),
                 hInstance: instance,
-                lpszClassName: w!("IgmpTray16"),
+                lpszClassName: crate::ui::TRAY_CLASS,
                 ..Default::default()
             };
             if RegisterClassW(&class) == 0 {
@@ -90,6 +90,7 @@ impl Drop for Tray {
     }
 }
 fn show(view: &Lab) {
+    crate::ui::restored(view);
     let _ = view.show();
     view.window().set_minimized(false);
 }

@@ -1,3 +1,7 @@
+#[cfg(windows)]
+pub const TRAY_CLASS: windows_sys::core::PCWSTR = windows_sys::core::w!("IgmpTray16");
+#[cfg(windows)]
+pub fn restored(_: &Lab) {}
 use super::*;
 use slint::ComponentHandle;
 include!("view.rs");

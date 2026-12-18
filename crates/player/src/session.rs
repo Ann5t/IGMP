@@ -196,6 +196,9 @@ impl Session {
     pub fn audible(&self) -> bool {
         self.mixer.audible()
     }
+    pub(crate) fn music_active(&self) -> bool {
+        self.mixer.music_active()
+    }
     pub fn voices(&self) -> usize {
         self.mixer.active()
     }

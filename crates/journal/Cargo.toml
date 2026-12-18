@@ -1,0 +1,9 @@
+[package]
+name = "igmp-journal"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+fastrand = "2"
+serde_json = "1"

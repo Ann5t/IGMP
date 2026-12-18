@@ -2,11 +2,49 @@ mod common;
 use common::Lab;
 use igmp_player::{
     Error,
-    library::{Profile, Target},
+    library::{InitialState, Profile, Target},
     session::Session,
     store::Cancel,
 };
 use std::fs;
+
+#[test]
+fn importing_a_previous_profile_cannot_bypass_consent_or_fake_an_installation() {
+    let lab = Lab::new();
+    let r = lab.release("one", 1, 1);
+    let idx = lab.index(1, vec![r.clone(), lab.release("two", 2, 0)]);
+    let mut profile = Profile {
+        active: Some("one".to_owned()),
+        ..Profile::default()
+    };
+    profile
+        .pending
+        .insert("one".to_owned(), InitialState::default());
+    profile
+        .pending
+        .insert("two".to_owned(), InitialState::default());
+    profile.save(&lab.store).unwrap();
+    let mut p = Profile::load(&lab.store).unwrap();
+    let offer = lab.store.offer(&idx, &p, "one", Target::Play).unwrap();
+    assert!(offer.needs_consent() && p.installed.is_empty());
+    assert!(matches!(
+        offer.clone().prepare(None, &Cancel::default()),
+        Err(Error::Consent)
+    ));
+    let pack = offer
+        .prepare(r.terms().as_deref(), &Cancel::default())
+        .unwrap();
+    let mut session = Session::open(pack, 4, 24000, Cancel::default()).unwrap();
+    assert_eq!(Profile::load(&lab.store).unwrap().pending.len(), 2);
+    session.render(100, &mut vec![]).unwrap();
+    session.confirm_output(&mut p).unwrap();
+    let after = Profile::load(&lab.store).unwrap();
+    assert!(after.installed.contains_key("one"));
+    assert!(!after.pending.contains_key("one") && after.pending.contains_key("two"));
+    let mut invalid = serde_json::to_value(&after).unwrap();
+    invalid["pending"]["two"]["consent"] = serde_json::json!(r.terms());
+    assert!(serde_json::from_value::<Profile>(invalid).is_err());
+}
 
 #[test]
 fn a_config_only_pack_sleeps_for_twenty_minutes_in_one_step() {

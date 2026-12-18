@@ -1,7 +1,7 @@
 pub mod ambient;
 #[cfg(target_os = "android")]
 mod android;
-pub mod journal;
+pub use igmp_journal as journal;
 mod local;
 pub mod music;
 pub mod world;

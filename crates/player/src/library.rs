@@ -28,13 +28,27 @@ pub struct Installation {
     pub current: Slot,
     pub previous: Option<Slot>,
 }
+/// A local import carries preferences or state, never an installation receipt
+/// or consent. The first successful activation consumes only that pack's import.
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitialState {
+    pub save_version: u32,
+    pub settings: Settings,
+    pub state: Option<String>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending: BTreeMap<String, InitialState>,
     pub active: Option<String>,
     pub installed: BTreeMap<String, Installation>,
     pub volume: Option<u8>,
     pub effects: Option<u8>,
     pub zh: Option<bool>,
+    #[serde(default)]
+    pub auto_open: bool,
+    pub keep_open: Option<bool>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -52,10 +66,14 @@ impl Profile {
         }
         let profile: Self = serde_json::from_slice(&read_file(&path, 4 * 1024 * 1024)?)?;
         if profile.installed.keys().any(|v| !safe_id(v))
-            || profile
-                .active
-                .as_ref()
-                .is_some_and(|id| !profile.installed.contains_key(id))
+            || profile.pending.iter().any(|(id, seed)| {
+                !safe_id(id)
+                    || profile.installed.contains_key(id)
+                    || seed.state.as_ref().is_some_and(|v| v.len() > STATE_LIMIT)
+            })
+            || profile.active.as_ref().is_some_and(|id| {
+                !profile.installed.contains_key(id) && !profile.pending.contains_key(id)
+            })
         {
             return Err(Error::Invalid("profile"));
         }
@@ -112,6 +130,7 @@ impl Profile {
                 previous,
             },
         );
+        next.pending.remove(id);
         next.active = Some(id.clone());
         next.save(&package.store)?;
         *self = next;
@@ -158,6 +177,7 @@ pub struct Offer {
     index: Index,
     release: Release,
     from: Option<Slot>,
+    imported: Option<InitialState>,
 }
 impl Store {
     pub fn offer(&self, index: &Index, profile: &Profile, id: &str, mode: Target) -> Result<Offer> {
@@ -200,6 +220,7 @@ impl Store {
             index: signed,
             release,
             from: pinned.or(prior).cloned(),
+            imported: profile.pending.get(id).cloned(),
         })
     }
 }
@@ -229,7 +250,15 @@ impl Offer {
         }
         let manifest: Manifest = serde_json::from_slice(&data)?;
         manifest.validate(&self.release, &self.store.config().origins)?;
-        let old = self.from.unwrap_or_default();
+        let old = self
+            .from
+            .map(|s| InitialState {
+                state: s.state,
+                settings: s.settings,
+                save_version: s.save_version,
+            })
+            .or(self.imported)
+            .unwrap_or_default();
         if old.state.is_some()
             && (old.state.as_ref().is_some_and(|s| s.len() > STATE_LIMIT)
                 || (old.save_version != manifest.save_version

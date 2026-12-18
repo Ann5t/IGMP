@@ -6,9 +6,11 @@ pub mod catalog;
 pub mod library;
 mod media;
 mod mixer;
+pub mod output;
 pub mod runtime;
 pub mod session;
 pub mod store;
+pub mod transport;
 
 use thiserror::Error;
 pub type Result<T> = std::result::Result<T, Error>;
@@ -23,6 +25,8 @@ pub enum Error {
     Missing,
     #[error("cancelled")]
     Cancelled,
+    #[error("audio device unavailable")]
+    Device,
     #[error("operation exceeded its budget")]
     Budget,
     #[error("soundscape did not terminate normally")]

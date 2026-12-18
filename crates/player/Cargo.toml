@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+igmp-journal = { path = "../journal" }
+crossbeam-channel = "0.5"
 fastrand="2"
 igmp-protocol = { path = "../protocol" }
 serde = { version = "1", features = ["derive"] }
