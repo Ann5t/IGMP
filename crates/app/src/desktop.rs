@@ -9,6 +9,8 @@ use igmp_player::transport::Controller;
 use slint::ComponentHandle;
 use std::{env, ffi::OsString, path::PathBuf};
 
+#[cfg(any(windows, target_os = "linux"))]
+mod media;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -118,8 +120,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let view = Player::new()?;
     let bridge = Bridge::default();
     let updates = bridge.clone();
+    #[cfg(any(windows, target_os = "linux"))]
+    let (publisher, listener) = media::channel();
     let mut controller =
         Controller::start(store, device::output(args.muted), !args.english, move |s| {
+            #[cfg(any(windows, target_os = "linux"))]
+            publisher.update(&s);
             updates.publish(s)
         })?;
     bridge.attach(&view, controller.controls(), system);
@@ -127,6 +133,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tray = use_tray.then(|| tray::Tray::open(&view)).flatten();
     #[cfg(windows)]
     view.set_tray(tray.is_some());
+    #[cfg(windows)]
+    let media = tray
+        .as_ref()
+        .and_then(|t| listener.start(controller.controls(), t.hwnd as usize).ok());
+    #[cfg(target_os = "linux")]
+    let media = listener.start(controller.controls()).ok();
     let result = if view.get_tray() {
         let hide = bridge.clone();
         view.window().on_close_requested(move || {
@@ -146,6 +158,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     bridge.detach();
     controller.close();
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(job) = media {
+        let _ = job.join();
+    }
     result?;
     Ok(())
 }

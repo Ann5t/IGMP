@@ -54,6 +54,12 @@ pub(super) fn assets(
         };
         // Retry only missing remote files after a short interruption. An
         // offline session, a bad digest or a full disk cannot poll forever.
+        let handoff = pack
+            .release()
+            .optional
+            .iter()
+            .any(|v| v == "preview-handoff-1");
+        let mut available = Vec::new();
         let mut pending = ids;
         let mut last = Instant::now();
         let mut problem = None;
@@ -76,6 +82,7 @@ pub(super) fn assets(
                     progress.missing -= 1;
                 }
                 match result {
+                    Ok(_) if handoff => available.push(id),
                     Err(Error::Cancelled) => return,
                     Err(Error::Network) => {
                         failures += 1;
@@ -96,6 +103,7 @@ pub(super) fn assets(
                 {
                     mail.post(Message::Download {
                         ticket,
+                        available: std::mem::take(&mut available),
                         progress,
                         attempt,
                         problem: None,
@@ -108,6 +116,7 @@ pub(super) fn assets(
             }
             mail.post(Message::Download {
                 ticket,
+                available: std::mem::take(&mut available),
                 progress,
                 attempt,
                 problem,

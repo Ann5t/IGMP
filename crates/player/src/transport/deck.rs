@@ -187,6 +187,7 @@ impl Deck {
             return Ok(None);
         }
         self.update_clock()?;
+        self.session.recover_preview()?;
         if let Some(p) = self.pipe.as_ref() {
             if p.failed() {
                 return Err(Error::Device);

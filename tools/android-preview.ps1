@@ -2,9 +2,10 @@ param(
     [string]$Catalog = "",
     [switch]$Lab,
     [switch]$X86Only,
-    [int]$Code = 17
+    [switch]$Bundled,
+    [int]$Code = 18
 )
-# Local debug builds. Package installation and catalog pairing are separate.
+# -Bundled is the independent listening preview. The original debug flavor still supports ADB pairing.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -15,12 +16,21 @@ $tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
 $jar = Join-Path $env:ANDROID_HOME 'platforms/android-35/android.jar'
 $llvm = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/windows-x86_64/bin'
 $env:PATH = "$env:JAVA_HOME/bin;$tools;$llvm;$env:PATH"
-$env:IGMP_PREVIEW_LIBRARY = 'paired'
-$env:IGMP_PREVIEW_KEY = $key
+if ($Bundled) {
+    $env:IGMP_APK_KEY = $key
+    $env:IGMP_PREVIEW_KEY = $null
+    $env:IGMP_PREVIEW_LIBRARY = $null
+} else {
+    $env:IGMP_APK_KEY = $null
+    $env:IGMP_PREVIEW_LIBRARY = 'paired'
+    $env:IGMP_PREVIEW_KEY = $key
+}
 $env:IGMP_ANDROID_LAB = if ($Lab) {'1'} else {'0'}
 $env:ANDROID_NDK_ROOT = $env:ANDROID_NDK_HOME
 $flavor = if ($Lab) {'lab'} else {'preview'}
+if ($Bundled) { $flavor = "listening-$flavor" }
 $apk = "out/igmp-$flavor.apk"
+$Catalog = (Resolve-Path -LiteralPath $Catalog).Path
 $src = "platforms/mobile"
 Push-Location -LiteralPath $root
 try {
@@ -29,8 +39,16 @@ try {
     if (!$cargoOutput) { throw 'Missing Cargo output directory' }
     $dir = Join-Path $cargoOutput ('mobile-' + [guid]::NewGuid())
     New-Item -ItemType Directory -Force "$dir/classes", 'out' | Out-Null
-    aapt2 link -I $jar --manifest "$src/AndroidManifest.xml" --version-code $Code --version-name "0.1.$Code-$flavor" -o "$dir/base.apk"
-    $files = (Get-ChildItem "$src/java" -Recurse -Filter '*.java').FullName
+    $extra = @()
+    if ($Bundled) {
+        $assets = New-Item -ItemType Directory -Path "$dir/assets"
+        cargo run --locked -p igmp-player --example bundle -- $Catalog "$assets/library"
+        $id = if ($Lab) { 'dev.igmp.listening.lab' } else { 'dev.igmp.listening' }
+        $extra = @('--rename-manifest-package', $id)
+    }
+    aapt2 compile --dir "$src/res" -o "$dir/ui.zip"
+    aapt2 link -I $jar --java "$dir/generated" --custom-package dev.igmp.preview --manifest "$src/AndroidManifest.xml" --version-code $Code --version-name "0.1.$Code-$flavor" @extra -o "$dir/base.apk" "$dir/ui.zip"
+    $files = (Get-ChildItem "$src/java", "$dir/generated" -Recurse -Filter '*.java').FullName
     javac -Xlint:deprecation --release 17 -encoding UTF-8 -classpath $jar -d "$dir/classes" $files
     jar cf "$dir/classes.jar" -C "$dir/classes" .
     d8.bat --min-api 26 --lib $jar --output $dir "$dir/classes.jar"
@@ -52,7 +70,18 @@ try {
     }
     Push-Location $dir
     try {
-        jar uf base.apk classes.dex lib
+        # aapt2 -A on Windows writes nested assets with backslashes. AssetManager
+        # only understands ZIP paths with '/'. jar always uses that separator.
+        $entries = @('classes.dex', 'lib')
+        if ($Bundled) { $entries += 'assets' }
+        jar uf base.apk @entries
+        if ($Bundled) {
+            $paths = jar tf base.apk
+            if ($paths -cnotcontains 'assets/library/catalog.json' -or
+                    $paths -match '\\' -or !($paths -cmatch '^assets/library/blobs/[0-9a-f]{64}$')) {
+                throw 'Invalid APK library paths'
+            }
+        }
         zipalign -P 16 -f 4 base.apk aligned.apk
     } finally { Pop-Location }
     $keys = Join-Path $env:LOCALAPPDATA 'IGMP/dev'

@@ -21,6 +21,9 @@ pub const CAPABILITIES: &[&str] = &[
     "art-1",
     "attribution-1",
     "imports-1",
+    "local-time-1",
+    "preview-handoff-1",
+    "track-credit-1",
     "objects-1",
 ];
 

@@ -448,3 +448,76 @@ fn a_delisted_first_install_cannot_use_another_packs_receipt() {
     h.controller.send(Command::Language(true));
     assert_eq!(h.until(|s| s.zh).current.unwrap().id, "river");
 }
+
+#[test]
+fn sleep_expires_even_when_the_render_worker_is_parked() {
+    for pause in [true, false] {
+        let lab = Lab::new();
+        lab.index(1, vec![lab.release("a", 1, 0)]);
+        let h = Host::new(&lab.store);
+        h.select("a");
+        let mut device = h.device();
+        let first = consume(&mut device);
+        assert!(first > 0.);
+        h.until(|s| s.playing());
+        if pause {
+            h.controller.send(Command::Pause);
+            h.until(|s| s.phase == Phase::Paused);
+        } else {
+            // The fixture plays one second. The first 50 ms were read above.
+            for _ in 1..20 {
+                std::thread::sleep(Duration::from_millis(12));
+                assert!(consume(&mut device) > 0.);
+            }
+            h.until(|s| s.phase == Phase::Gap);
+        }
+        h.controller
+            .send(Command::Sleep(Duration::from_millis(160)));
+        h.until(|s| s.sleep_until.is_some());
+        let stopped = h.until(|s| s.phase == Phase::Idle);
+        assert!(stopped.sleep_until.is_none() && stopped.current.is_none());
+        assert_eq!(stopped.volume, 70);
+        assert_eq!(consume(&mut device), 0.);
+        h.controller.send(Command::Play);
+        let mut resumed = h.device();
+        assert_eq!(consume(&mut resumed), first);
+        assert!(h.until(|s| s.playing()).sleep_until.is_none());
+    }
+}
+
+#[test]
+fn changing_packs_keeps_the_timer_and_cancelling_it_restores_user_volume() {
+    let lab = Lab::new();
+    lab.index(1, vec![lab.release("a", 1, 0), lab.release("b", 2, 0)]);
+    let h = Host::new(&lab.store);
+    h.select("a");
+    let mut a = h.device();
+    let original = consume(&mut a);
+    h.until(|s| s.playing());
+    h.controller.send(Command::Sleep(Duration::from_secs(30)));
+    let until = h.until(|s| s.sleep_until.is_some()).sleep_until;
+    h.select("b");
+    let mut b = h.device();
+    assert_eq!(consume(&mut b), 2. * original);
+    assert_eq!(
+        h.until(|s| s.current.as_ref().is_some_and(|p| p.id == "b"))
+            .sleep_until,
+        until
+    );
+    h.controller
+        .send(Command::Sleep(Duration::from_millis(1000)));
+    h.until(|s| s.sleep_until.is_some() && s.sleep_until != until);
+    std::thread::sleep(Duration::from_millis(170));
+    h.controller.send(Command::Volume(60));
+    h.until(|s| s.volume == 60);
+    let faded = consume(&mut b);
+    h.controller.send(Command::Sleep(Duration::ZERO));
+    h.until(|s| s.sleep_until.is_none());
+    let restored = consume(&mut b);
+    assert!(restored > faded && faded > 0.);
+    assert_eq!(Profile::load(&lab.store).unwrap().volume, Some(60));
+    h.controller.send(Command::Sleep(Duration::from_secs(30)));
+    h.until(|s| s.sleep_until.is_some());
+    h.controller.send(Command::Stop);
+    assert!(h.until(|s| s.phase == Phase::Idle).sleep_until.is_none());
+}

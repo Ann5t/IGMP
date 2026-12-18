@@ -53,10 +53,18 @@ impl Cancel {
     }
 }
 
+/// Platform-owned, read-only files (for example the contents of an APK).
+/// Only the store supplies paths. Signatures, lengths, hashes, consent and
+/// cancellation still go through the ordinary catalog and blob checks.
+pub trait Bundle: std::fmt::Debug + Send + Sync {
+    fn open(&self, relative: &str) -> io::Result<Box<dyn Read>>;
+}
+
 #[derive(Clone, Debug)]
 pub enum Address {
     /// Explicit test checkout. The public key must be pinned separately.
     Local(PathBuf),
+    Bundled(Arc<dyn Bundle>),
     Https(String),
 }
 #[derive(Clone, Debug)]
@@ -304,6 +312,7 @@ impl Store {
             Address::Local(root) => {
                 read_limited(fs::File::open(root.join(relative))?, limit, cancel)?
             }
+            Address::Bundled(files) => read_limited(files.open(relative)?, limit, cancel)?,
             Address::Https(base) => read_limited(
                 self.get(&format!("{base}/{relative}"), cancel)?.as_reader(),
                 limit,
@@ -500,6 +509,9 @@ impl Store {
                 b.size,
                 cancel,
             )?,
+            Address::Bundled(files) => {
+                self.receive(&target, files.open(&relative)?, &b.sha256, b.size, cancel)?
+            }
             Address::Https(base) => self.download(
                 &target,
                 &format!("{base}/{relative}"),

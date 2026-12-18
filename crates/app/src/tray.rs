@@ -14,7 +14,9 @@ thread_local! {
     static VIEW:RefCell<Option<slint::Weak<Lab>>>=const{RefCell::new(None)};
 }
 const CLICK: u32 = WM_APP + 12;
-pub struct Tray(HWND);
+pub struct Tray {
+    pub(super) hwnd: HWND,
+}
 pub fn restore_existing() -> bool {
     // Only contact a previous IGMP tray window in this interactive desktop.
     unsafe {
@@ -32,8 +34,18 @@ fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
         uID: 1,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: CLICK,
-        // Shared system icon, owned by Windows.
-        hIcon: unsafe { LoadIconW(null_mut(), IDI_APPLICATION) },
+        // Both handles are shared. Portable builds contain the launcher icon.
+        hIcon: unsafe {
+            let icon = LoadIconW(
+                GetModuleHandleW(null_mut()),
+                std::ptr::without_provenance(1),
+            );
+            if icon.is_null() {
+                LoadIconW(null_mut(), IDI_APPLICATION)
+            } else {
+                icon
+            }
+        },
         ..Default::default()
     };
     data.szTip[..4].copy_from_slice(&[73, 71, 77, 80]);
@@ -75,7 +87,7 @@ impl Tray {
                 return None;
             }
             VIEW.with(|v| v.replace(Some(view.as_weak())));
-            Some(Self(hwnd))
+            Some(Self { hwnd })
         }
     }
 }
@@ -84,8 +96,8 @@ impl Drop for Tray {
         VIEW.with(|v| v.replace(None));
         // Owns the window until this point; called on the creating thread.
         unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &icon(self.0));
-            DestroyWindow(self.0);
+            Shell_NotifyIconW(NIM_DELETE, &icon(self.hwnd));
+            DestroyWindow(self.hwnd);
         }
     }
 }

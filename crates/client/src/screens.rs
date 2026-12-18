@@ -142,6 +142,13 @@ fn four_layouts_use_the_same_touch_targets() {
         window.set_size(slint::PhysicalSize::new(width, height));
         let small = width.min(height) < 600;
         v.set_mobile(small);
+        v.set_top_safe(if small { 36. } else { 0. });
+        // An off-centre landscape cutout and a side navigation bar.
+        let (left, right) = if width == 740 { (56., 16.) } else { (0., 0.) };
+        v.set_left_safe(left);
+        v.set_right_safe(right);
+        let middle = (width as f32 + left - right) / 2.;
+        v.set_bottom_safe(if small { 42. } else { 0. });
         v.set_panel(1);
         apply(&v, None, &base);
         capture(&window, "library", width, height);
@@ -152,7 +159,7 @@ fn four_layouts_use_the_same_touch_targets() {
         let center = if width >= 920 && height >= 450 {
             width as f32 * 0.94 - 257.
         } else {
-            width as f32 / 2.
+            middle
         };
         click(center + 48., confirm_y);
         assert_eq!(confirmations.get(), count + 1, "consent visible at {width}");
@@ -196,6 +203,7 @@ fn four_layouts_use_the_same_touch_targets() {
                 }]
             });
             let current = Playing {
+                artist: Text::new("C418", "C418"),
                 id: entry.id.clone(),
                 title: entry.title.clone(),
                 attribution: a.as_ref().and_then(|a| a.4.clone()),
@@ -236,6 +244,8 @@ fn four_layouts_use_the_same_touch_targets() {
                 assert!(v.get_still().size().width > 0);
             }
             v.set_controls(true);
+            slint::platform::update_timers_and_animations();
+            clock.set(clock.get() + 225);
             capture(&window, &format!("home-{i}"), width, height);
             let key = if small { 48.0 } else { 60.0 };
             let edge = if small { 42.0 } else { 0.0 }
@@ -247,7 +257,7 @@ fn four_layouts_use_the_same_touch_targets() {
                     24.0
                 };
             let y = height as f32 - edge - key / 2.0 - 6.;
-            click(width as f32 / 2.0 + key + 18., y);
+            click(middle + key + 18., y);
             assert_eq!(v.get_panel(), 2, "settings button at {width}");
             capture(&window, &format!("settings-{i}"), width, height);
             if i == 1 {
@@ -257,7 +267,7 @@ fn four_layouts_use_the_same_touch_targets() {
                 assert_eq!(v.get_panel(), 2, "return to settings at {width}");
             }
             assert!(v.invoke_back());
-            click(width as f32 / 2.0 - key - 18., y);
+            click(middle - key - 18., y);
             assert_eq!(v.get_panel(), 3, "volume button at {width}");
             if i == 0 {
                 capture(&window, "levels", width, height);
@@ -267,9 +277,61 @@ fn four_layouts_use_the_same_touch_targets() {
             clock.set(clock.get() + 3150);
             slint::platform::update_timers_and_animations();
             assert!(!v.get_controls(), "the player should settle at {width}");
+            clock.set(clock.get() + 210);
             capture(&window, &format!("idle-{i}"), width, height);
-            click(45., 90.);
+            // A tap where the settings button used to be must only wake the player.
+            click(middle + key + 18., y);
+            assert_eq!(v.get_panel(), 0);
             assert!(v.get_controls());
+            if i == 0 {
+                v.set_panel(2);
+                v.set_panel(8);
+                capture(&window, "timer", width, height);
+                assert!(v.invoke_back());
+                assert_eq!(v.get_panel(), 2);
+                if let Some(row) = s
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .options
+                    .iter()
+                    .position(|o| o.values.len() > 2)
+                {
+                    v.invoke_open_option(row as i32);
+                    assert_eq!(v.get_panel(), 9);
+                    capture(&window, "choice", width, height);
+                    assert!(v.invoke_back());
+                    assert_eq!(v.get_panel(), 2);
+                }
+                if small {
+                    v.set_panel(10);
+                    capture(&window, "awake", width, height);
+                    v.invoke_start_dim(false);
+                    let black = window.take_snapshot().unwrap();
+                    assert!(
+                        black
+                            .as_bytes()
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|p| p[..3] == [0; 3])
+                    );
+                    assert!(v.invoke_back() && !v.get_dim());
+                    v.invoke_start_dim(true);
+                    capture(&window, "dim", width, height);
+                    clock.set(clock.get() + 60_100);
+                    slint::platform::update_timers_and_animations();
+                    assert_eq!(v.get_drift(), 1);
+                    click(22., 45.);
+                    assert!(!v.get_dim());
+                    v.invoke_start_dim(true);
+                    let mut paused = s.clone();
+                    paused.phase = Phase::Paused;
+                    apply(&v, Some(&s), &paused);
+                    assert!(!v.get_dim());
+                    apply(&v, Some(&paused), &s);
+                }
+            }
         }
     }
 }

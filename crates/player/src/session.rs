@@ -11,6 +11,36 @@ use crate::{
 use igmp_protocol::*;
 use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
+/// An optional opening hint, never a stored preference. The reserved key
+/// cannot collide with an identifier in a signed settings schema. Both the
+/// pack and a selected value must opt in. Never supply a timestamp or zone.
+fn opening_settings(
+    mut settings: Settings,
+    optional: &[String],
+    minute: impl FnOnce() -> u32,
+) -> Settings {
+    if optional.iter().any(|cap| cap == "local-time-1")
+        && settings.values().any(|value| value == "local-time-1")
+    {
+        settings.insert("@local-minute".into(), minute().to_string());
+    }
+    settings
+}
+
+// An opt-in asset caption stays readable as a single line on API 1 hosts.
+// Only parse the chosen audio's own caption, never guest-authored status.
+fn split_credit(title: &mut String) -> String {
+    let Some((name, artist)) = title.rsplit_once(" · ") else {
+        return String::new();
+    };
+    if name.trim().is_empty() || artist.trim().is_empty() {
+        return String::new();
+    }
+    let artist = artist.to_owned();
+    title.truncate(name.len());
+    artist
+}
+
 enum Logic {
     Guest(Box<Guest>),
     Playlist { cursor: usize, waiting: bool },
@@ -118,6 +148,14 @@ impl Budget {
         Ok(())
     }
 }
+/// A preview can end during a network outage. Remember only its eligible
+/// object IDs until the next cue. A matching download can end this rest early.
+#[derive(Default)]
+struct PreviewRest {
+    candidates: BTreeSet<String>,
+    ready: bool,
+}
+
 pub struct Session {
     package: Arc<Package>,
     cancel: Cancel,
@@ -132,6 +170,7 @@ pub struct Session {
     // voice must not discard unrelated files from the offline status.
     prefetch: Vec<String>,
     prefetch_pending: bool,
+    preview_rest: PreviewRest,
     committed: bool,
     metrics: Metrics,
 }
@@ -169,10 +208,15 @@ impl Session {
             settings: settings.clone(),
             prefetch: vec![],
             prefetch_pending: false,
+            preview_rest: PreviewRest::default(),
             committed: false,
             metrics: Metrics::default(),
             package,
         };
+        let settings = opening_settings(settings, &session.package.release().optional, || {
+            use chrono::Timelike;
+            chrono::Local::now().num_seconds_from_midnight() / 60
+        });
         session.event(Event::Open {
             seed,
             settings,
@@ -227,20 +271,50 @@ impl Session {
         }
     }
     pub fn display(&self) -> Display {
+        self.display_with_credit().0
+    }
+    pub(crate) fn display_with_credit(&self) -> (Display, Text) {
         let mut display = self.display.clone();
+        let mut artist = Text::default();
         if display.title.en.is_empty() {
-            display.title = self
-                .mixer
-                .track
-                .as_ref()
-                .filter(|v| !v.en.is_empty())
-                .unwrap_or(&self.package.release.title)
-                .clone();
+            if let Some(track) = self.mixer.track.as_ref().filter(|v| !v.en.is_empty()) {
+                display.title = track.clone();
+                if self
+                    .package
+                    .release
+                    .optional
+                    .iter()
+                    .any(|v| v == "track-credit-1")
+                {
+                    artist.en = split_credit(&mut display.title.en);
+                    artist.zh = split_credit(&mut display.title.zh);
+                }
+            } else {
+                display.title = self.package.release.title.clone();
+            }
         }
-        display
+        (display, artist)
     }
     pub fn set_effects(&mut self, value: u8) {
         self.mixer.effects = f32::from(value.min(100)) / 100.;
+    }
+    pub(crate) fn assets_ready(&mut self, ids: &[String]) {
+        let rest = &mut self.preview_rest;
+        if !rest.candidates.is_empty() && ids.iter().any(|id| rest.candidates.contains(id)) {
+            rest.ready = true;
+        }
+    }
+    /// Only the active, unpaused deck calls this, after advancing the clock.
+    /// Ended was already delivered, so let the pack select the current cue.
+    /// Replaying a stale plan would leave the original alarm armed.
+    pub(crate) fn recover_preview(&mut self) -> Result<()> {
+        if self.preview_rest.ready {
+            self.preview_rest = PreviewRest::default();
+            if !self.mixer.music_active() {
+                self.skip()?;
+            }
+        }
+        Ok(())
     }
     pub fn skip(&mut self) -> Result<()> {
         self.event(Event::Next)
@@ -361,6 +435,24 @@ impl Session {
             }
             Err(e) => return Err(e),
         }
+        if !self.preview_rest.candidates.is_empty()
+            && (matches!(input.event, Event::Next)
+                || plan
+                    .batches
+                    .iter()
+                    .flat_map(|batch| &batch.actions)
+                    .any(|action| {
+                        matches!(
+                            action,
+                            Action::Play {
+                                bus: Bus::Music,
+                                ..
+                            }
+                        )
+                    }))
+        {
+            self.preview_rest = PreviewRest::default();
+        }
         self.due = plan
             .wake_ms
             .map(|ms| self.frame() + ms * u64::from(self.rate()) / 1000);
@@ -386,8 +478,36 @@ impl Session {
         self.due.into_iter().chain(self.mixer.next()).min()
     }
     fn dispatch(&mut self) -> Result<()> {
-        for lane in std::mem::take(&mut self.mixer.ended) {
-            self.event(Event::Ended { lane })?;
+        for finished in std::mem::take(&mut self.mixer.ended) {
+            if let Some(action) = finished.follow {
+                let handoff = Plan {
+                    batches: vec![Batch {
+                        at_frame: self.frame(),
+                        actions: vec![*action],
+                    }],
+                    ..Plan::default()
+                };
+                // If already cached, this is still one track. Otherwise keep
+                // the normal rest unless the worker confirms a candidate.
+                match self
+                    .mixer
+                    .prepare(&handoff, &self.package, false, &self.cancel)
+                {
+                    Ok(()) => continue,
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(_) => {
+                        if let Action::Play { choices, .. } = &handoff.batches[0].actions[0] {
+                            self.preview_rest = PreviewRest {
+                                candidates: choices.iter().map(|c| c.asset.clone()).collect(),
+                                ready: false,
+                            };
+                        }
+                    }
+                }
+            }
+            self.event(Event::Ended {
+                lane: finished.lane,
+            })?;
         }
         if self.due.is_some_and(|d| d <= self.frame()) {
             self.metrics.wakeups += 1;
@@ -433,8 +553,23 @@ impl Session {
 }
 
 #[cfg(test)]
+mod handoff_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn credit_keeps_punctuation_and_ignores_incomplete_captions() {
+        let mut title = "Suite · II · A. Doe".to_owned();
+        assert_eq!(split_credit(&mut title), "A. Doe");
+        assert_eq!(title, "Suite · II");
+        for plain in ["Title", " · Author", "Song · ", ""] {
+            let mut line = plain.to_string();
+            assert!(split_credit(&mut line).is_empty());
+            assert_eq!(line, plain);
+        }
+    }
+
     #[test]
     fn burst_budget_cannot_be_reset_by_more_events() {
         let mut b = Budget {
@@ -451,5 +586,30 @@ mod tests {
         for i in 1..200 {
             b.spend(65 + i * 50).unwrap()
         }
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::*;
+
+    #[test]
+    fn local_time_is_explicit_open_only_and_does_not_touch_persistent_settings() {
+        let cap = vec!["local-time-1".to_owned()];
+        let plain = Settings::from([("start".into(), "resume".into())]);
+        assert_eq!(
+            opening_settings(plain.clone(), &cap, || panic!("no clock")),
+            plain
+        );
+        let request = Settings::from([("start".into(), cap[0].clone())]);
+        assert_eq!(
+            opening_settings(request.clone(), &[], || panic!("no clock")),
+            request
+        );
+        let open = opening_settings(request.clone(), &cap, || 783);
+        assert_eq!(open["@local-minute"], "783");
+        assert!(!request.contains_key("@local-minute"));
+        assert!(!crate::identifier("@local-minute"));
+        assert_eq!(open.len(), request.len() + 1);
     }
 }

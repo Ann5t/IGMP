@@ -29,6 +29,7 @@ public final class Main extends NativeActivity {
     private static final int IMPORT = 17;
     private File destination;
     private boolean dim;
+    private boolean visible;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -40,10 +41,14 @@ public final class Main extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         ((Host)getApplication()).window = new WeakReference<>(this);
-        if (dim) display(true);
+        visible = true;
         Host.action(Host.SHOW);
     }
     @Override protected void onStop() {
+        // The window may outlive the Slint event loop while backgrounded.
+        // Drop its brightness override synchronously, even if playback ends there.
+        visible = false;
+        if (dim) display(false);
         Host.action(Host.HIDE);
         super.onStop();
     }
@@ -63,7 +68,7 @@ public final class Main extends NativeActivity {
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                     startActivityForResult(picker, IMPORT);
                 } else if (operation == 3 || operation == 4) {
-                    display(operation == 3);
+                    display(operation == 3 && visible);
                 }
             } catch (ActivityNotFoundException | SecurityException unavailable) {
                 Toast.makeText(this, ((Host)getApplication()).zh ? "未找到可用的应用" : "No app available",

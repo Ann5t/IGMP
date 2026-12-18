@@ -65,6 +65,7 @@ adb -s $serial shell am start -W -n dev.igmp.preview/.Main
 ### 复测
 
 - 对照协议和两款游戏，在配套仓库执行 `python -B tools/verify.py --player ../IGMP --seconds 28800`。实际使用的播放器目录可以显式替换。每次验证使用 `out/tests/` 下独立的临时目录和测试密钥，不会重写手动测试目录或试听目录。
+- 在已登录的 Windows 桌面运行 `cargo test --locked -p igmp --bin igmp --features windows-media-tests owned_session_receives_remote_controls -- --test-threads=1`。应有一个测试通过。它只控制自己的系统媒体会话，不发送全局按键。无交互桌面的测试环境使用默认功能。
 - 验证完整静默间歇时运行 `cargo test --locked --release -p igmp-player --test transport twenty_minute_rest_reopens_the_device_on_its_own -- --ignored --nocapture`。该测试按墙钟等候 20 分钟，使用模拟设备回调。
 - 已留存前后两份用同一公钥签署的本地目录时，可用 `cargo run --locked --release -p igmp-player --example revisions -- <旧目录> <新目录> https://resources.download.minecraft.net <只读对象目录>`。测试在临时目录模拟镜像丢失、恢复、明确选择更新与离线回退。命令只在本机运行，外部请求计数应为零。
 - `cargo test --locked -p igmp-player --lib store::network_tests` 使用本机回环 HTTPS 测试服务。需要额外隔离存储的用例默认跳过，详见[公共接口验收](results/公共接口验收.md)。开发人员无需填满电脑磁盘。

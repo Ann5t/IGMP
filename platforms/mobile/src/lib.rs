@@ -22,6 +22,18 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+/// Application-scoped, so background preparation survives Activity recreation.
+/// Read only requested blobs instead of extracting the whole APK on launch.
+#[derive(Debug)]
+struct LibraryAssets(ndk::asset::AssetManager);
+impl igmp_player::store::Bundle for LibraryAssets {
+    fn open(&self, relative: &str) -> std::io::Result<Box<dyn std::io::Read>> {
+        let path = std::ffi::CString::new(format!("library/{relative}"))?;
+        let file = self.0.open(&path).ok_or(std::io::ErrorKind::NotFound)?;
+        Ok(Box::new(file))
+    }
+}
+
 struct Host {
     owner: Controller,
     ui: Bridge,
@@ -103,7 +115,13 @@ impl From<&Snapshot> for Media {
             } else {
                 p.display.title.get(zh)
             };
-            (title.to_string(), p.title.get(zh).to_string())
+            let artist = p.artist.get(zh);
+            let label = if artist.is_empty() || s.phase == Phase::Gap {
+                p.title.get(zh)
+            } else {
+                artist
+            };
+            (title.to_string(), label.to_string())
         } else {
             (String::new(), String::new())
         };
@@ -141,7 +159,7 @@ impl Stream for Focused {
     }
 }
 impl Host {
-    fn start(app: Java) -> Result<Self, Box<dyn std::error::Error>> {
+    fn start(app: Java, assets: LibraryAssets) -> Result<Self, Box<dyn std::error::Error>> {
         let path = app
             .with(|env, a| {
                 let obj = env
@@ -155,7 +173,11 @@ impl Host {
         let data = PathBuf::from(path);
         let lab = option_env!("IGMP_ANDROID_LAB") == Some("1");
         let data = if lab { data.join("lab") } else { data };
-        let store = source::configure(&data, None, lab, Vec::new())?;
+        let store = if let Some(pin) = option_env!("IGMP_APK_KEY") {
+            source::bundled(&data, Arc::new(assets), pin, lab)?
+        } else {
+            source::configure(&data, None, lab, Vec::new())?
+        };
         let ui = Bridge::default();
         let updates = ui.clone();
         let mut device = device::output(lab);
@@ -210,10 +232,13 @@ fn launch(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Err
         )
     };
     if HOST.get().is_none() {
-        let h = Host::start(Java {
-            vm: vm.clone(),
-            handle: application,
-        })?;
+        let h = Host::start(
+            Java {
+                vm: vm.clone(),
+                handle: application,
+            },
+            LibraryAssets(app.asset_manager()),
+        )?;
         HOST.set(h).map_err(|_| "concurrent activity")?;
     }
     let host = HOST.get().ok_or("unavailable player")?;

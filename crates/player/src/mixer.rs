@@ -1,7 +1,9 @@
 //! One stereo timeline. Commands are prepared as a transaction, then split
 //! a render block at exact frame boundaries. This is never the device callback.
 use crate::{
-    Error, Result, identifier,
+    Error, Result,
+    catalog::{Format, Source},
+    identifier,
     library::Package,
     media::{Request, Sound},
     store::Cancel,
@@ -122,8 +124,59 @@ impl Release {
         Some(self.curve[i] + p.fract() * (self.curve[i + 1] - self.curve[i]))
     }
 }
+/// A prepared preview can cover the first download. Only an opted-in
+/// soundscape can ask for a one-time cache recheck at that preview's end.
+/// Reuse its validated choices, in order, without another network request.
+fn after_preview(pack: &Package, action: &Action, selected: &str) -> Option<Box<Action>> {
+    let Action::Play {
+        mode: Mode::Track,
+        bus: Bus::Music,
+        offset_frames: 0,
+        choices,
+        ..
+    } = action
+    else {
+        return None;
+    };
+    if !pack
+        .release()
+        .optional
+        .iter()
+        .any(|c| c == "preview-handoff-1")
+    {
+        return None;
+    }
+    let asset = pack.asset(selected).ok()?;
+    if asset.format != Format::Prepared || !matches!(asset.source, Source::Library { .. }) {
+        return None;
+    }
+    let higher = choices
+        .iter()
+        .take_while(|c| c.asset != selected)
+        .filter(|c| {
+            pack.asset(&c.asset)
+                .is_ok_and(|a| matches!(a.source, Source::Object { .. }))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if higher.is_empty() {
+        return None;
+    }
+    let mut next = Box::new(action.clone());
+    if let Action::Play { choices, .. } = next.as_mut() {
+        *choices = higher;
+    }
+    Some(next)
+}
+
+pub(crate) struct Finished {
+    pub lane: String,
+    pub follow: Option<Box<Action>>,
+}
+
 struct Voice {
     lane: String,
+    follow: Option<Box<Action>>,
     sound: Sound,
     mode: Mode,
     bus: Bus,
@@ -205,7 +258,7 @@ pub(crate) struct Mixer {
     pub effects: f32,
     voices: Vec<Voice>,
     queue: VecDeque<(u64, Command)>,
-    pub ended: Vec<String>,
+    pub ended: Vec<Finished>,
     pub started: Vec<String>,
     pub track: Option<Text>,
     pub clipped: u64,
@@ -304,6 +357,7 @@ impl Mixer {
                         }
                         let sound = Request {
                             choices,
+                            effects: *bus == Bus::Effects,
                             mode: *mode,
                             speed: *speed,
                             rate: self.rate,
@@ -313,6 +367,7 @@ impl Mixer {
                         .prepare(pack, initial, cancel)?;
                         Command::Play(Voice {
                             lane: lane.clone(),
+                            follow: after_preview(pack, action, &sound.asset),
                             sound,
                             mode: *mode,
                             bus: *bus,
@@ -348,6 +403,9 @@ impl Mixer {
             match self.queue.pop_front().unwrap().1 {
                 Command::Play(new) => {
                     if new.mode != Mode::Shot {
+                        // A same-frame replacement owns the lane, even when
+                        // the previous track ended on the final buffered frame.
+                        self.ended.retain(|v| v.lane != new.lane);
                         for old in &mut self.voices {
                             if old.lane == new.lane {
                                 old.stop(new.fade, vec![]);
@@ -361,6 +419,7 @@ impl Mixer {
                     self.voices.push(new);
                 }
                 Command::Stop(lane, frames, curve) => {
+                    self.ended.retain(|v| v.lane != lane);
                     for old in &mut self.voices {
                         if old.lane == lane {
                             old.stop(frames, curve.clone());
@@ -389,7 +448,10 @@ impl Mixer {
                 let count = voice.render(&mut out[base..], self.rate, self.effects);
                 used = used.max(count);
                 if count < n && voice.mode == Mode::Track && voice.release.is_none() {
-                    self.ended.push(voice.lane.clone());
+                    self.ended.push(Finished {
+                        lane: std::mem::take(&mut voice.lane),
+                        follow: voice.follow.take(),
+                    });
                     self.track = None;
                 }
                 count == n
@@ -421,6 +483,7 @@ mod tests {
     fn voice(name: &str, gain: f32) -> Voice {
         Voice {
             lane: name.into(),
+            follow: None,
             sound: Sound {
                 pcm: Pcm::Buffer {
                     samples: vec![[1.; 2]],

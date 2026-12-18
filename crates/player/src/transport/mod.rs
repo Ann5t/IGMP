@@ -36,6 +36,8 @@ pub enum Command {
     Interrupt,
     Stop,
     Next,
+    /// Stop after wall-clock time, including pauses and intentional gaps. Zero cancels.
+    Sleep(Duration),
     Setting(String, String),
     Volume(u8),
     Effects(u8),
@@ -116,6 +118,7 @@ pub struct Playing {
     pub next: Text,
     pub attribution: Option<Text>,
     pub display: Display,
+    pub artist: Text,
     pub options: Vec<OptionSpec>,
     pub settings: Settings,
     pub artwork: Option<PathBuf>,
@@ -139,6 +142,8 @@ pub struct Snapshot {
     pub zh: bool,
     pub auto_open: bool,
     pub keep_open: bool,
+    /// An ephemeral deadline, independent of the soundscape and saved volume.
+    pub sleep_until: Option<std::time::Instant>,
 }
 impl Snapshot {
     pub fn playing(&self) -> bool {
@@ -152,6 +157,7 @@ enum Message {
     Ready(u64, Result<Box<Session>>),
     Download {
         ticket: u64,
+        available: Vec<String>,
         progress: Progress,
         attempt: usize,
         problem: Option<Problem>,

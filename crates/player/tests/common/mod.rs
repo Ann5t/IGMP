@@ -12,7 +12,7 @@ use std::{fs, path::PathBuf};
 
 pub struct Lab {
     pub temp: tempfile::TempDir,
-    key: Ed25519KeyPair,
+    pub key: Ed25519KeyPair,
     pub store: Store,
 }
 impl Lab {

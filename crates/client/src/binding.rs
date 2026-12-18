@@ -11,6 +11,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 pub enum SystemAction {
@@ -78,6 +79,10 @@ impl Bridge {
         if let Some(w) = view {
             let bridge = self.clone();
             let _ = w.upgrade_in_event_loop(move |v| {
+                // Release the display override before returning to a normal window.
+                if hidden && v.get_dim() {
+                    v.invoke_end_dim();
+                }
                 v.set_hidden(hidden);
                 if !hidden {
                     bridge.paint(&v);
@@ -214,6 +219,35 @@ impl Bridge {
         });
         let bridge = self.clone();
         let tx = control.clone();
+        v.on_pick(move |row, index| {
+            if let Some(current) = bridge.shown().current
+                && let Some(option) = current.options.get(row as usize)
+                && let Some(value) = option.values.get(index as usize)
+                && current.settings.get(&option.key) != Some(&value.value)
+            {
+                tx.send(Command::Setting(option.key.clone(), value.value.clone()));
+            }
+        });
+        let tx = control.clone();
+        v.on_sleep(move |minutes| {
+            if (0..=120).contains(&minutes) {
+                tx.send(Command::Sleep(Duration::from_secs(minutes as u64 * 60)));
+            }
+        });
+        let bridge = self.clone();
+        v.on_time_left(move || {
+            minutes_left(
+                bridge
+                    .0
+                    .lock()
+                    .unwrap()
+                    .latest
+                    .as_ref()
+                    .and_then(|s| s.sleep_until),
+            )
+        });
+        let bridge = self.clone();
+        let tx = control.clone();
         v.on_confirm(move || {
             if let Some(n) = bridge.shown().consent {
                 tx.send(Command::Confirm(n.ticket));
@@ -286,6 +320,13 @@ fn message(problem: Problem, zh: bool, cached: bool) -> &'static str {
     if zh { cn } else { en }
 }
 
+fn minutes_left(until: Option<Instant>) -> i32 {
+    until.map_or(0, |t| {
+        let ms = t.saturating_duration_since(Instant::now()).as_millis();
+        ms.div_ceil(60_000).min(i32::MAX as u128) as i32
+    })
+}
+
 pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
     let zh = s.zh;
     let tr = |en: &'static str, cn: &'static str| if zh { cn } else { en };
@@ -299,6 +340,12 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
     );
     v.set_active(s.playing());
     v.set_gap(s.phase == Phase::Gap);
+    if !s.playing() && v.get_dim() {
+        v.invoke_end_dim();
+    }
+    if old.is_none_or(|o| o.sleep_until != s.sleep_until) {
+        v.set_minutes(minutes_left(s.sleep_until));
+    }
     v.set_accepted(s.current.is_some());
     v.set_cached(s.cached);
     v.set_keep_open(s.keep_open);
@@ -352,7 +399,7 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
             } else if row.installed {
                 tr("Installed", "已安装").to_string()
             } else {
-                format!("{} {size:.1} MiB", tr("Up to", "约"))
+                format!("{} {size:.1} MiB", tr("Default", "默认约"))
             };
             PackRow {
                 name: name.into(),
@@ -417,19 +464,27 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         };
         v.set_long_track(text.chars().count() > 24);
         v.set_track(text.into());
+        let artist = current.artist.get(zh);
+        v.set_credit(if artist.is_empty() || s.phase == Phase::Gap {
+            SharedString::default()
+        } else {
+            format!("{text} · {artist}").into()
+        });
         v.set_detail(current.display.detail.get(zh).into());
         v.set_next_text(current.next.get(zh).into());
         v.set_imports(current.imports.is_some());
         if changed || language_changed || previous.is_none_or(|p| p.settings != current.settings) {
             v.set_options(rows(current.options.iter().map(|opt| {
-                let item = opt
+                let index = opt
                     .values
                     .iter()
-                    .find(|o| current.settings.get(&opt.key) == Some(&o.value))
-                    .unwrap_or(&opt.values[0]);
+                    .position(|o| current.settings.get(&opt.key) == Some(&o.value))
+                    .unwrap_or(0);
                 OptionRow {
                     name: opt.label.get(zh).into(),
-                    value: item.label.get(zh).into(),
+                    value: opt.values[index].label.get(zh).into(),
+                    choices: rows(opt.values.iter().map(|item| item.label.get(zh).into())),
+                    selected: index as i32,
                 }
             })));
         }
@@ -437,5 +492,6 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         v.set_panel(1);
         v.set_still(Image::default());
         v.set_track(SharedString::default());
+        v.set_credit(SharedString::default());
     }
 }

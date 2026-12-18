@@ -3,6 +3,17 @@ use super::*;
 use crate::{catalog::Release, library::Offer};
 use std::time::Instant;
 
+const FADE: Duration = Duration::from_secs(10);
+
+// Fade the device mix only. Both music and effects follow it, and no
+// transient level is persisted in the profile or sent to a soundscape.
+fn sleep_level(volume: u8, remaining: Duration, fade: Duration) -> u8 {
+    if remaining >= fade || fade.is_zero() {
+        return volume;
+    }
+    (u128::from(volume) * remaining.as_nanos() / fade.as_nanos()) as u8
+}
+
 #[derive(Default)]
 struct Task {
     ticket: u64,
@@ -49,6 +60,7 @@ pub(super) struct Owner {
     seen_events: u64,
     chosen_at: Instant,
     last_save: Instant,
+    fade: Duration,
 }
 impl Owner {
     pub fn new(
@@ -94,6 +106,7 @@ impl Owner {
             seen_events: 0,
             chosen_at: Instant::now(),
             last_save: Instant::now(),
+            fade: FADE,
         }
     }
     fn log(&mut self, event: &'static str, value: serde_json::Value) {
@@ -105,10 +118,13 @@ impl Owner {
     fn problem(&mut self, e: &Error) {
         let code = Problem::from(e);
         self.view.problem = Some(code);
-        self.log(
-            "failure",
-            json!({"kind":format!("{code:?}"),"ticket":self.select.ticket}),
-        );
+        let mut detail = json!({"kind":format!("{code:?}"),"ticket":self.select.ticket});
+        // Never include the path or OS error text in portable diagnostics.
+        if let Error::Io(io) = e {
+            detail["io"] = json!(format!("{:?}", io.kind()));
+            detail["os"] = json!(io.raw_os_error());
+        }
+        self.log("failure", detail);
         self.dirty = true;
     }
     fn entries(&mut self) {
@@ -384,7 +400,7 @@ impl Owner {
         }
         self.seen_events = events;
         let pending = d.session.take_prefetch();
-        let display = d.session.display();
+        let (display, artist) = d.session.display_with_credit();
         let pack = d.session.package();
         let glyph = pack
             .manifest()
@@ -394,9 +410,10 @@ impl Owner {
             .unwrap_or_default();
         let mut change_image = false;
         if let Some(v) = &mut self.view.current {
-            if v.display != display || &v.settings != d.session.settings() {
+            if v.display != display || v.artist != artist || &v.settings != d.session.settings() {
                 change_image = v.display.background != display.background;
                 v.display = display;
+                v.artist = artist;
                 v.glyph = glyph;
                 v.settings = d.session.settings().clone();
                 self.dirty = true;
@@ -413,6 +430,7 @@ impl Owner {
                 settings: d.session.settings().clone(),
                 artwork: None,
                 display,
+                artist,
                 imports: pack.imports().is_dir().then(|| pack.imports().into()),
             });
             change_image = true;
@@ -463,7 +481,25 @@ impl Owner {
         }
         Ok(())
     }
+    fn set_sleep(&mut self, duration: Duration) -> Result<()> {
+        self.view.sleep_until = if !duration.is_zero() && self.view.current.is_some() {
+            self.fade = duration.min(FADE);
+            Some(
+                Instant::now()
+                    .checked_add(duration)
+                    .ok_or(Error::Invalid("sleep duration"))?,
+            )
+        } else {
+            None
+        };
+        if let Some(d) = &self.active {
+            d.volume(self.view.volume);
+        }
+        self.log("sleep_timer", json!(duration.as_secs()));
+        Ok(())
+    }
     fn stop(&mut self) {
+        self.view.sleep_until = None;
         self.abort();
         self.fetch.restart();
         self.image.restart();
@@ -491,6 +527,7 @@ impl Owner {
             Command::Interrupt => self.pause(true),
             Command::Play => self.resume()?,
             Command::Stop | Command::Exit => self.stop(),
+            Command::Sleep(duration) => self.set_sleep(duration)?,
             Command::Next => {
                 self.abort();
                 if let Some(d) = &mut self.active {
@@ -511,7 +548,9 @@ impl Owner {
             }
             Command::Volume(value) => {
                 self.view.volume = value.min(100);
-                if let Some(d) = &self.active {
+                if self.view.sleep_until.is_none()
+                    && let Some(d) = &self.active
+                {
                     d.volume(self.view.volume);
                 }
                 self.profile.volume = Some(self.view.volume);
@@ -625,11 +664,17 @@ impl Owner {
             Message::Ready(ticket, r) => self.prepared(ticket, r),
             Message::Download {
                 ticket,
+                available,
                 progress: p,
                 attempt,
                 problem,
             } if ticket == self.fetch.ticket => {
                 self.view.progress = p;
+                if !available.is_empty()
+                    && let Some(deck) = &mut self.active
+                {
+                    deck.session.assets_ready(&available);
+                }
                 if self.view.problem.is_none() && self.view.loading.is_none() && !self.trial {
                     self.view.problem = problem;
                 }
@@ -669,10 +714,21 @@ impl Owner {
                     break 'running;
                 }
             }
+            let mut gain = self.view.volume;
+            if let Some(deadline) = self.view.sleep_until {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    self.log("sleep_expired", json!(0));
+                    self.stop();
+                } else if let Some(d) = &self.active {
+                    gain = sleep_level(gain, left, self.fade);
+                    d.volume(gain);
+                }
+            }
             let wait = match self
                 .active
                 .as_mut()
-                .map(|d| d.pump(&mut self.open, self.view.volume))
+                .map(|d| d.pump(&mut self.open, gain))
                 .transpose()
             {
                 Ok(result) => result.flatten(),
@@ -715,7 +771,13 @@ impl Owner {
                 self.dirty = false;
             }
             if rx.is_empty() {
-                match wait {
+                // During long gaps or a pause there is no callback to wake us.
+                // Schedule exactly one additional wake, at the stop deadline.
+                let timer = self
+                    .view
+                    .sleep_until
+                    .map(|t| t.saturating_duration_since(Instant::now()));
+                match wait.into_iter().chain(timer).min() {
                     None => thread::park(),
                     Some(t) if !t.is_zero() => thread::park_timeout(t),
                     _ => {}
@@ -724,5 +786,24 @@ impl Owner {
         }
         self.refresh.cancel();
         self.log("exit", json!(0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn countdown_changes_only_the_last_ten_seconds_and_never_increases_gain() {
+        for volume in [0, 1, 17, 70, 100] {
+            assert_eq!(sleep_level(volume, Duration::from_secs(1200), FADE), volume);
+            let mut last = volume;
+            for ticks in (0..=200).rev() {
+                let level = sleep_level(volume, Duration::from_millis(ticks * 50), FADE);
+                assert!(level <= last);
+                last = level;
+            }
+            assert_eq!(last, 0);
+        }
+        assert_eq!(sleep_level(70, Duration::from_secs(5), FADE), 35);
     }
 }

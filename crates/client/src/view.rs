@@ -4,7 +4,7 @@ slint::slint! {
     import { AboutSlint, Palette, ScrollView } from "std-widgets.slint";
     import "../../crates/app/art/lake.ttf";
     export struct PackRow {name:string, status:string, ready:bool, upgrade:bool, rollback:bool, selected:bool}
-    export struct OptionRow {name:string,value:string}
+    export struct OptionRow {name:string,value:string,choices:[string],selected:int}
     // One quiet pixel panorama for the empty player. No asset download or timer.
     component Horizon inherits Rectangle {
         Path {
@@ -43,9 +43,14 @@ slint::slint! {
                   "M3 2H5V0H10V2H12V4H14V8H0V4H3ZM2 10H4V13H2ZM6 11H8V14H6ZM10 10H12V13H10Z";
     }
 }
-        component Control inherits Rectangle {
+    component Control inherits Rectangle {
         in property<string> label;
         in property<bool> primary;
+        in property<bool> listing;
+        in property<bool> chosen;
+        in property<string> selection-label;
+        in property<string> value;
+        in property<bool> forward;
         in property<int> glyph:0;
         callback tapped();
         in property<bool> ghost;
@@ -58,13 +63,33 @@ slint::slint! {
             key-pressed(e)=>{ if(e.text==Key.Return||e.text==" "){root.tapped();return accept;}return reject;}
         }
         accessible-role: button;
-        accessible-label: label;
+        accessible-label: chosen ? label+", "+selection-label : value=="" ? label : label+", "+value;
+        accessible-enabled: available;
         accessible-action-default => { if (root.available) {root.tapped();} }
         height:48px;
-        background:press.pressed ? #172121dc : press.has-hover ? #50615fd9 : ghost ? #00000000 : primary ? #705439dd : #213232c9;
-        border-width: key.has-focus || primary ? 2px : 1px; border-color:key.has-focus ? #ffd88d : ghost ? #00000000 : primary ? #c6a263 : #fff5d544;
-        if !root.ghost:Rectangle { x:2px;y:2px;width:parent.width - 4px;height:1px;background:#ffffff33; }
-        if root.glyph==0:Text {x:5px;width:parent.width - 10px;text:root.label;color:#fff2d3;font-size:root.link ? 13px : 15px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+        background:press.pressed ? #172121dc : press.has-hover ? #50615fd9 : (ghost || listing) ? #00000000 : primary ? #705439dd : #213232c9;
+        border-width: key.has-focus || primary ? 2px : 1px; border-color:key.has-focus ? #ffd88d : (ghost || listing) ? #00000000 : primary ? #c6a263 : #fff5d544;
+        if !root.ghost && !root.listing:Rectangle { x:2px;y:2px;width:parent.width - 4px;height:1px;background:#ffffff33; }
+        if root.listing:Rectangle {
+            height:100%;width:100%;
+            Rectangle{x:2px;y:parent.height - 1px;width:parent.width - 4px;height:1px;background:#cedbc11c;}
+            HorizontalLayout {
+                padding-left:5px;padding-right:6px;spacing:6px;
+                Text{text:root.label;color:root.chosen?#ffd48e:#faf0d9;vertical-alignment:center;font-size:15px;overflow:elide;}
+                if root.chosen:Rectangle {
+                    width:18px;
+                    Path { x:1px;y:(parent.height - 12px)/2;width:16px;height:12px;
+                        fill:#ffd48e; commands:"M0 4H3V6H5V8H6V6H8V4H10V2H12V0H16V3H14V5H12V7H10V9H8V11H6V12H4V10H2V8H0Z"; }
+                }
+                if root.value!="":Text{text:root.value;color:#e7c487;vertical-alignment:center;horizontal-alignment:right;font-size:14px;overflow:elide;}
+                if root.forward:Rectangle {
+                    width:13px;
+                    Path { x:4px;y:(parent.height - 12px)/2;width:7px;height:12px;
+                        fill:#a4b5a8; commands:"M0 0H2V1H3V2H4V3H5V4H6V5H7V7H6V8H5V9H4V10H3V11H2V12H0V10H1V9H2V8H3V7H4V5H3V4H2V3H1V2H0Z"; }
+                }
+            }
+        }
+        if root.glyph==0 && !root.listing:Text {x:5px;width:parent.width - 10px;text:root.label;color:#fff2d3;font-size:root.link ? 13px : 15px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
         if root.glyph>0:Path {
             width:24px;height:24px;x:(root.width - self.width)/2;y:(root.height - self.height)/2;
             fill:#fff1d1;fill-rule:evenodd;
@@ -87,6 +112,7 @@ slint::slint! {
     }
     export component Player inherits Window {
         title:"IGMP";
+        icon: @image-url("../../crates/client/art/igmp.png");
         in property<string> system-family;
         default-font-family:system-family;
         background:#112c30;
@@ -109,6 +135,7 @@ slint::slint! {
         in property<string> problem;
         in property<string> attribution;
         in property<string> track;
+        in property<string> credit;
         in property<bool> long-track;
         in property<string> title-text;
         in property<string> detail;
@@ -124,9 +151,21 @@ slint::slint! {
         in property<int> symbol:6;
         in property<string> build;
         in property<string> license;
-        in property<length> top-safe:mobile ? 36px : 0px;
-        in property<length> bottom-safe:mobile ? 42px : 0px;
-        in property<length> side-safe:mobile ? 16px : 0px;
+        // Keep the artwork edge-to-edge. Only interactive content avoids
+        // display cutouts, system bars and the gesture area on each edge.
+        in property<length> top-safe:root.safe-area-insets.top;
+        in property<length> bottom-safe:root.safe-area-insets.bottom;
+        in property<length> left-safe:root.safe-area-insets.left;
+        in property<length> right-safe:root.safe-area-insets.right;
+        property<length> safe-width:root.width - left-safe - right-safe;
+        property<length> safe-height:root.height - top-safe - bottom-safe;
+        property<length> mid:left-safe + safe-width/2;
+        in-out property<int> minutes;
+        in-out property<int> option-index;
+        in-out property<bool> dim-title;
+        in-out property<int> drift;
+        property<int> return-to:2;
+        property<length> settings-offset;
         in-out property<bool> keep-open:true;
         in-out property<bool> auto-open;
         in-out property<bool> dim;
@@ -137,39 +176,70 @@ slint::slint! {
         in-out property<int> confirm-row;
         in-out property<string> confirm-name;
         out property<bool> portrait:root.width < root.height * 1.22;
-        out property<bool> narrow:root.width - 2*side-safe<740px || root.height>root.width;
+        out property<bool> narrow:safe-width<740px || root.height>root.width;
         property<length> key-size:min(root.width,root.height)<600px ? 48px : 60px;
         property<length> edge:bottom-safe+(root.height<400px ? 10px : root.height>root.width ? min(64px, root.height*0.07) : 24px);
         property<bool> home:panel==0 && accepted && terms=="" && !dim;
         property<bool> dialog:page==5 || page==6;
-        // Cancel stays pinned at the bottom. Drop the duplicate back row
+        // Cancel stays pinned at the bottom. Drop the duplicate back listing
         // when it would leave less than a few lines for the actual notice.
-        property<bool> compact-dialog:dialog && root.height - top-safe - bottom-safe < 220px;
+        property<bool> compact-dialog:dialog && safe-height < 270px;
         property<int> page:terms!="" ? 5 : confirm-kind>0 ? 6 : panel==0 && !accepted ? 1 : panel;
-        property<bool> tall-panel:root.height>560px;
+        property<bool> tall-panel:safe-height>540px;
         property<length> inset:root.width<365px ? 14px : root.width<700px ? 20px : 30px;
-        property<length> sheet-width:min(root.width - 2*side-safe,514px);
-        property<bool> stage:!accepted && root.width>=920px && root.height>=450px;
+        property<length> sheet-width:min(safe-width,514px);
+        property<bool> stage:!accepted && safe-width>=920px && safe-height>=450px;
         callback action(int,bool);
         callback choose(int,int);
         callback change(int);
+        callback pick(int,int);
+        callback sleep(int);
+        callback time-left() -> int;
         callback confirm();
         callback link(int);
         callback levels(bool,int);
         callback layout(bool);
         function wake(){controls=true;if(idle.running){idle.restart();}}
+        public function end-dim(){
+            if (dim) {dim=false;action(9,false);wake();}
+        }
+        public function start-dim(with-title:bool){
+            if (!mobile || !active || hidden) {return;}
+            drift=0;dim-title=with-title;dim=true;panel=0;action(9,true);
+        }
+        public function open-option(i:int) {
+            if (i<0 || i>=options.length) {return;}
+            if (options[i].choices.length<=2) {change(i);return;}
+            option-index=i;panel=9;
+        }
         public function back()->bool{
-            if (dim){dim=false;action(9,false);return true;}
+            if (dim){end-dim();return true;}
             if (terms!="" || pending!=""){action(4,false);return true;}
             if (confirm-kind!=0){confirm-kind=0;return true;}
             if (panel==7){panel=4;return true;}
-            if (panel==4){panel=accepted?2:1;return true;}
+            if (panel==4){panel=accepted?return-to:1;return true;}
+            if ((panel==1 && accepted) || panel==8 || panel==9 || panel==10){panel=2;return true;}
             if (panel!=0 && accepted){panel=0;wake();return true;}
+            if (root.full-screen && !mobile){root.full-screen=false;return true;}
             return false;
         }
+        changed panel=>{
+            if(root.panel==2 || root.panel==8){root.minutes=root.time-left();}
+            if(root.panel==1 || root.panel==2){root.return-to=root.panel;}
+        }
         changed portrait=>{root.layout(root.portrait);}
-        changed active=>{root.wake();}
-        changed home=>{root.wake();}
+        changed active=>{if (!root.active) {root.end-dim();} root.wake();}
+        changed home=>{if(root.home){root.settings-offset=0px;}root.wake();}
+        Timer {
+            interval:15s;running:root.minutes>0 && (root.page==2 || root.page==8) && !root.dim && !root.hidden;
+            triggered=>{root.minutes=root.time-left();}
+        }
+        // Shift only the low-luminance title once a minute. Full black and
+        // suspended windows have no display timer or animation.
+        Timer {
+            interval:60s;running:root.dim && root.dim-title && !root.hidden;
+            triggered=>{root.drift=mod(root.drift+1,7);}
+        }
         idle:=Timer {
             interval:3000ms;running:root.active && root.home && root.controls && !root.hidden;
             triggered=>{root.controls=false;}
@@ -178,6 +248,8 @@ slint::slint! {
         keys:=FocusScope {
             key-pressed(e)=>{
                 if(e.text==Key.Escape && root.back()){return accept;}
+                if(!root.mobile && e.text==Key.F11){root.full-screen=!root.full-screen;return accept;}
+                if(root.home && e.text==Key.Tab){root.wake();return reject;}
                 if(root.home && e.text==" "){root.wake();root.action(root.active?2:1,false);return accept;}
                 return reject;
             }
@@ -186,8 +258,8 @@ slint::slint! {
             width:root.width;height:root.height;
             background:@linear-gradient(155deg,#244745 0%,#163638 42%,#102327 100%);
             if !root.accepted && root.stage:VerticalLayout {
-                x:root.width*0.06;y:root.height/2 - 145px;height:290px;
-                width:min(540px,max(210px,root.width - root.sheet-width - root.width*0.18));
+                x:root.left-safe+root.safe-width*0.06;y:root.top-safe+root.safe-height/2 - 145px;height:290px;
+                width:min(540px,max(210px,root.safe-width - root.sheet-width - root.safe-width*0.18));
                 alignment:center; spacing:16px;
                 Horizon {height:min(150px,self.width*0.292);}
                 Text{text:"IGMP";font-family:"IGMP Lake";font-size:52px;color:#fff0d1;letter-spacing:2px;}
@@ -196,34 +268,40 @@ slint::slint! {
             if root.accepted && root.still.width>0:Image{
                 width:100%;height:100%;image-fit:cover;source:root.still;
             }
-            if root.accepted:Rectangle{background:@linear-gradient(180deg,#050d1300 48%,#080b16b6);}
+            if root.accepted:Rectangle{
+                background:root.height<450px ? @linear-gradient(180deg,#050d1300 12%,#080b1675 48%,#080b16c9) :
+                    @linear-gradient(180deg,#050d1300 47%,#080b16bd);
+            }
         }
-        if root.home:TouchArea {
+        if root.home && !root.hidden:TouchArea {
             clicked=>{root.wake();}
             changed mouse-x=>{if(!root.mobile){root.wake();}}
             changed mouse-y=>{if(!root.mobile){root.wake();}}
         }
         if root.home && !root.hidden:HorizontalLayout {
-            width:root.narrow ? min(root.width - 2*root.side-safe - 24px,490px) :
-                (root.controls ? min(500px,root.width/2 - 146px - root.side-safe) : min(630px,root.width - 2*root.side-safe - 48px));
-            x:root.narrow ? (root.width - self.width)/2 : 24px+root.side-safe;
-            y:root.height - root.edge - (root.narrow ? root.key-size+60px : root.key-size/2+21px);
+            width:root.narrow ? min(root.safe-width - 24px,490px) :
+                (root.controls ? min(500px,root.safe-width/2 - 146px) : min(630px,root.safe-width - 48px));
+            x:root.narrow ? root.mid - self.width/2 : 24px+root.left-safe;
+            y:root.height - root.edge - (root.narrow ? root.key-size+60px : root.key-size/2+27px);
             height:42px;spacing:9px;alignment:root.narrow?center:start;
-            Mark {symbol:root.symbol;}
+            Rectangle {width:32px;height:42px;Mark {x:0px;y:6px;symbol:root.symbol;}}
             Text{
                 color:#fff3d3;stroke:#1b1525;stroke-width:0.45px;font-size:root.long-track?16px:20px;
                 text:root.track;vertical-alignment:center;overflow:elide;
             }
         }
-        if root.home && (root.controls || !root.active) && !root.hidden:HorizontalLayout {
-            spacing:12px; width:root.key-size*3 + 36px; height:root.key-size + 12px;
-            x:(root.width - self.width)/2;y:root.height - root.edge - self.height;
-            Control {width:root.key-size;height:root.key-size;glyph:1;label:root.zh?"音量":"Volume";tapped=>{root.panel=3;}}
-            Control {width:root.key-size+12px;height:self.width;glyph:root.active?2:3;label:root.active?(root.zh?"暂停":"Pause"):(root.zh?"播放":"Play");tapped=>{root.wake();root.action(root.active?2:1,false);}}
-            Control {width:root.key-size;height:root.key-size;glyph:4;label:root.zh?"设置":"Settings";tapped=>{root.panel=2;}}
+        if root.home && !root.hidden:Rectangle {
+            opacity:root.controls || !root.active ? 1 : 0;
+            animate opacity {duration:165ms; easing:ease-out;}
+            visible:root.controls || !root.active || self.opacity>0;
+            width:root.key-size*3 + 36px; height:root.key-size + 12px;
+            x:root.mid - self.width/2;y:root.height - root.edge - self.height;
+            Control {x:0px;y:6px;available:root.controls || !root.active;width:root.key-size;height:root.key-size;glyph:1;label:root.zh?"音量":"Volume";tapped=>{root.panel=3;}}
+            Control {x:root.key-size+12px;y:0px;available:root.controls || !root.active;width:root.key-size+12px;height:self.width;glyph:root.active?2:3;label:root.active?(root.zh?"暂停":"Pause"):(root.zh?"播放":"Play");tapped=>{root.wake();root.action(root.active?2:1,false);}}
+            Control {x:2*root.key-size+36px;y:6px;available:root.controls || !root.active;width:root.key-size;height:root.key-size;glyph:4;label:root.zh?"设置":"Settings";tapped=>{root.panel=2;}}
         }
         if root.home && (root.problem!="" || root.pending!=""):Rectangle {
-            x:root.side-safe+12px;y:root.top-safe+10px;width:min(470px,root.width - 2*root.side-safe - 24px);height:52px;background:#132225f5;
+            x:root.left-safe+12px;y:root.top-safe+10px;width:min(470px,root.safe-width - 24px);height:52px;background:#132225f5;
             HorizontalLayout{padding-left:10px;spacing:4px;
                 Text{text:root.pending!=""?root.pending:root.problem;font-size:14px;color:#ffe1ac;vertical-alignment:center;wrap:word-wrap;overflow:elide;}
                 Control{width:75px;ghost:true;label:root.pending!=""?(root.zh?"取消":"Cancel"):(root.zh?"查看":"Details");tapped=>{if(root.pending!=""){root.action(4,false);}else{root.panel=2;}}}
@@ -235,7 +313,7 @@ slint::slint! {
             sheet:=Rectangle {
                 width:root.sheet-width;
                 height:root.height;
-                x:root.stage?root.width - self.width - root.width*0.06 : (root.width - self.width)/2;
+                x:root.stage?root.left-safe+root.safe-width*0.94 - self.width : root.mid - self.width/2;
                 background:root.accepted ? #142425fa : #102325cf;
                 TouchArea{}
                 VerticalLayout {
@@ -250,14 +328,17 @@ slint::slint! {
                                 root.page==3 ? (root.zh?"音量":"Volume") :
                                 root.page==5 ? (root.zh?"使用说明":"Before you play") :
                                 root.page==6 ? (root.confirm-kind==2?(root.zh?"恢复备份":"Restore backup"):(root.zh?"更新声景":"Update soundscape")) :
-                                root.page==7 ? "GPL-3.0" : (root.zh?"关于 IGMP":"About IGMP");
+                                root.page==7 ? "GPL-3.0" :
+                                root.page==8 ? (root.zh?"定时关闭":"Sleep timer") :
+                                root.page==9 ? root.options[root.option-index].name :
+                                root.page==10 ? (root.zh?"屏幕常亮":"Stay awake") : (root.zh?"关于 IGMP":"About IGMP");
                             font-size:root.width<350px?20px:24px;font-weight:600;vertical-alignment:center;color:#fff2d5;overflow:elide;
                         }
                         if root.page==1:Control {ghost:true;width:76px;available:!root.refreshing;label:root.zh?(root.refreshing?"刷新中":"刷新"):(root.refreshing?"Syncing":"Refresh");tapped=>{root.action(5,false);}}
                         if root.accepted || root.page!=1:Control {ghost:true;width:60px;label:root.zh?"返回":"Back";tapped=>{root.back();}}
                     }
                     if root.problem!="" && !root.dialog && root.height>=430px:VerticalLayout{
-                        spacing:8px;
+                        spacing:8px;vertical-stretch:0;alignment:start;
                         Text {text:root.problem;wrap:word-wrap;color:#ffd6a9;font-size:14px;}
                         Control {label:root.zh?"重试":"Retry";tapped=>{root.action(6,false);}}
                     }
@@ -269,7 +350,8 @@ slint::slint! {
                     area:=ScrollView {
                         content-width:self.visible-width;vertical-stretch:1;
                         property<int> tab:root.page;
-                        changed tab=>{self.content-y=0px;}
+                        changed content-y=>{if(root.page==2){root.settings-offset=self.content-y;}}
+                        changed tab=>{self.content-y=root.page==2 ? root.settings-offset : 0px;}
                         VerticalLayout {
                             width:parent.visible-width; spacing:root.tall-panel?14px:9px;
                             padding-right:root.tall-panel && root.page==1 && root.packs.length<3 && !root.has-last ? 0px : 12px;
@@ -324,24 +406,64 @@ slint::slint! {
                                 }
                             }
                             if root.page==2:VerticalLayout{
-                                spacing:10px;
+                                spacing:3px;
                                 Text{text:root.title-text;color:#f8d498;font-size:18px;wrap:word-wrap;}
+                                if root.credit!="":Text{text:root.credit;color:#f2daab;font-size:15px;wrap:word-wrap;}
                                 if root.detail!="":Text{text:root.detail;color:#c7ddcb;font-size:15px;wrap:word-wrap;}
                                 if root.progress!="":Text{text:root.progress;color:#b4cec6;font-size:14px;wrap:word-wrap;}
                                 if root.incomplete:Control{label:root.zh?"补齐资源":"Retry missing files";tapped=>{root.action(6,false);}}
-                                Control {primary:true;label:root.next-text;tapped=>{root.action(3,false);root.panel=0;}}
-                                Control {label:root.zh?"更换声景":"Change soundscape";tapped=>{root.panel=1;}}
-                                for opt[i] in root.options:Control {
-                                    label:opt.name+"   ·   "+opt.value;tapped=>{root.change(i);}
+                                HorizontalLayout{
+                                    padding-top:9px;padding-bottom:7px;spacing:8px;
+                                    Control {primary:true;label:root.next-text;tapped=>{root.action(3,false);root.panel=0;}}
+                                    Control {label:root.zh?"更换声景":"Soundscapes";tapped=>{root.panel=1;}}
                                 }
-                                if root.imports:Control {label:root.mobile?(root.zh?"从设备导入":"Import audio"):(root.zh?"本地音频文件夹":"Local audio folder");tapped=>{root.action(8,false);}}
-                                Rectangle{height:1px;background:#50625a;}
-                                if root.mobile:Control{label:root.zh?"黑屏常亮":"Dim and stay awake";tapped=>{root.dim=true;root.panel=0;root.action(9,true);}}
-                                if root.tray:Control{label:(root.zh?"关闭到托盘":"Close to tray")+"   ·   "+(root.keep-open?(root.zh?"开":"On"):(root.zh?"关":"Off"));tapped=>{root.keep-open=!root.keep-open;root.action(10,root.keep-open);}}
-                                Control {label:(root.zh?"启动时播放":"Play on launch")+"   ·   "+(root.auto-open?(root.zh?"开":"On"):(root.zh?"关":"Off"));tapped=>{root.auto-open=!root.auto-open;root.action(11,root.auto-open);}}
-                                Control {label:root.zh?"语言   ·   简体中文":"Language   ·   English";tapped=>{root.action(7,!root.zh);}}
-                                Control {label:root.zh?"关于":"About";tapped=>{root.panel=4;}}
+                                for opt[i] in root.options:Control {
+                                    listing:true;forward:opt.choices.length>2;label:opt.name;value:opt.value;tapped=>{root.open-option(i);}
+                                }
+                                if root.imports:Control {listing:true;forward:true;label:root.mobile?(root.zh?"从设备导入":"Import audio"):(root.zh?"本地音频文件夹":"Local audio folder");tapped=>{root.action(8,false);}}
+                                Text {text:root.zh?"播放器":"Player";height:34px;vertical-alignment:bottom;font-size:14px;color:#a8c5b7;}
+                                Control {
+                                    listing:true;forward:true;
+                                    label:root.zh?"定时关闭":"Sleep timer";
+                                    value:root.minutes>0 ? (root.zh?"剩余 "+root.minutes+" 分钟":root.minutes+" min left") : (root.zh?"关":"Off");
+                                    tapped=>{root.panel=8;}
+                                }
+                                if root.mobile:Control{listing:true;forward:true;label:root.zh?"屏幕常亮":"Stay awake";value:root.active?"":(root.zh?"播放时可用":"While playing");available:root.active;tapped=>{root.panel=10;}}
+                                if !root.mobile:Control{listing:true;label:root.full-screen?(root.zh?"退出全屏":"Exit fullscreen"):(root.zh?"全屏":"Fullscreen");value:"F11";tapped=>{root.full-screen=!root.full-screen;root.panel=0;}}
+                                if root.tray:Control{listing:true;label:root.zh?"关闭到托盘":"Close to tray";value:root.keep-open?(root.zh?"开":"On"):(root.zh?"关":"Off");tapped=>{root.keep-open=!root.keep-open;root.action(10,root.keep-open);}}
+                                Control {listing:true;label:root.zh?"启动时播放":"Play on launch";value:root.auto-open?(root.zh?"开":"On"):(root.zh?"关":"Off");tapped=>{root.auto-open=!root.auto-open;root.action(11,root.auto-open);}}
+                                Control {listing:true;label:root.zh?"语言":"Language";value:root.zh?"简体中文":"English";tapped=>{root.action(7,!root.zh);}}
+                                Control {listing:true;forward:true;label:root.zh?"关于":"About";tapped=>{root.panel=4;}}
                                 Control {ghost:true;label:root.zh?"停止播放":"Stop playback";tapped=>{root.action(12,false);root.panel=1;}}
+                            }
+                            if root.page==8:VerticalLayout{
+                                spacing:10px;
+                                Text{
+                                    text:root.zh?"从现在开始计时，暂停和曲间留白也算在内。最后 10 秒渐弱。":"The timer includes pauses and quiet intervals. Audio fades over the last 10 seconds.";
+                                    color:#c7ddcb;font-size:15px;wrap:word-wrap;
+                                }
+                                if root.minutes>0:Control{primary:true;label:root.zh?"取消定时 · 剩余 "+root.minutes+" 分钟":"Cancel · "+root.minutes+" min left";tapped=>{root.sleep(0);root.panel=2;}}
+                                for n in [15,30,45,60,90,120]:Control{
+                                    listing:true;label:root.zh?n+" 分钟":n+" min";tapped=>{root.sleep(n);root.panel=2;}
+                                }
+                            }
+                            if root.page==9:VerticalLayout{
+                                spacing:3px;
+                                for item[i] in root.options[root.option-index].choices:Control{
+                                    listing:true;chosen:i==root.options[root.option-index].selected;label:item;
+                                    selection-label:root.zh?"已选择":"Selected";
+                                    tapped=>{root.pick(root.option-index,i);root.panel=2;}
+                                }
+                            }
+                            if root.page==10:VerticalLayout{
+                                spacing:12px;
+                                Text{
+                                    text:root.zh?"仅在播放时保持屏幕常亮，并调低本窗口亮度。轻触屏幕即可退出。":"Keep this screen awake at low brightness during playback. Tap anywhere to return.";
+                                    color:#c7ddcb;font-size:15px;wrap:word-wrap;
+                                }
+                                Control{primary:true;available:root.active;label:root.zh?"纯黑":"Black screen";tapped=>{root.start-dim(false);}}
+                                Control{available:root.active;label:root.zh?"低亮曲名":"Dim track title";tapped=>{root.start-dim(true);}}
+                                Text{text:root.zh?"曲名每分钟换一次位置。需要省电时，可以直接锁屏收听。":"The title moves once a minute. Lock your screen to save power.";wrap:word-wrap;color:#abc7bc;font-size:14px;}
                             }
                             if root.page==3:VerticalLayout{
                                 spacing:14px;
@@ -392,8 +514,14 @@ slint::slint! {
                 }
             }
         }
-        if root.dim:Rectangle {background:#000;
-            TouchArea {clicked=>{root.dim=false;root.action(9,false);root.wake();}}
+        if root.dim && !root.hidden:Rectangle {background:#000;
+            if root.dim-title:Text {
+                width:min(root.safe-width - 48px,480px);height:34px;
+                x:root.mid - self.width/2 + (mod(root.drift*5,7) - 3)*4px;
+                y:root.top-safe+(root.safe-height - self.height)*(0.14+mod(3*root.drift+3,7)*0.12);
+                text:root.track;color:#786f60;font-size:16px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;
+            }
+            TouchArea {clicked=>{root.end-dim();}}
         }
     }
 }

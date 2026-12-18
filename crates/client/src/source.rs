@@ -20,6 +20,12 @@ pub fn configure(
     let (address, key) = if let Some(out) = paired {
         let key = fs::read_to_string(out.join("public.hex"))?;
         (Address::Local(out.join("library")), key)
+    } else if let Some(pin) = option_env!("IGMP_PORTABLE_KEY") {
+        let exe = std::env::current_exe()?;
+        let root = exe
+            .parent()
+            .ok_or(Error::Invalid("missing executable directory"))?;
+        (Address::Local(root.join("library")), pin.into())
     } else if let Some(out) = option_env!("IGMP_PREVIEW_LIBRARY") {
         // Local desktop builds can point at a companion checkout without
         // exposing its private key or shipping any media with the player.
@@ -38,17 +44,36 @@ pub fn configure(
             key.into(),
         )
     };
-    let mut config = Config::new(data.into(), address, &key)?;
-    config.offline = offline;
-    config.object_roots = objects;
+    let mut objects = objects;
     if paired.is_none()
+        && option_env!("IGMP_PORTABLE_KEY").is_none()
         && option_env!("IGMP_PREVIEW_LIBRARY").is_some()
         && let Some(paths) = option_env!("IGMP_PREVIEW_OBJECTS")
     {
-        config
-            .object_roots
-            .extend(std::env::split_paths(paths).filter(|p| p.is_absolute()));
+        objects.extend(std::env::split_paths(paths).filter(|p| p.is_absolute()));
     }
+    configured(data, address, &key, offline, objects)
+}
+
+pub fn bundled(
+    data: &Path,
+    files: std::sync::Arc<dyn igmp_player::store::Bundle>,
+    pin: &str,
+    offline: bool,
+) -> Result<Store> {
+    configured(data, Address::Bundled(files), pin, offline, Vec::new())
+}
+
+fn configured(
+    data: &Path,
+    address: Address,
+    pin: &str,
+    offline: bool,
+    objects: Vec<PathBuf>,
+) -> Result<Store> {
+    let mut config = Config::new(data.into(), address, pin)?;
+    config.offline = offline;
+    config.object_roots = objects;
     config.origins = include_str!("../origins.txt")
         .lines()
         .filter(|v| !v.is_empty())

@@ -13,7 +13,7 @@ use rodio::{
 };
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -155,15 +155,27 @@ impl Raw {
 
 fn decode(path: &Path, rate: u32, speed: f32, offset: u64) -> Result<Stream> {
     let mut decoder = Decoder::try_from(File::open(path)?).map_err(|_| Error::Invalid("codec"))?;
-    if decoder.channels().get() > 8 || !(8000..=192000).contains(&decoder.sample_rate().get()) {
-        return Err(Error::Invalid("audio format"));
-    }
     if offset != 0 {
         decoder
             .try_seek(std::time::Duration::from_secs_f64(
                 offset as f64 * speed as f64 / f64::from(rate),
             ))
             .map_err(|_| Error::Invalid("seek"))?;
+    }
+    convert(decoder, rate, speed)
+}
+
+fn loop_stream(path: &Path, rate: u32, speed: f32) -> Result<Stream> {
+    // Seek the same verified file on wrap. Never retain a long ambience
+    // recording as a second, fully expanded PCM copy.
+    let decoder = Decoder::new_looped(BufReader::new(File::open(path)?))
+        .map_err(|_| Error::Invalid("loop codec"))?;
+    convert(decoder, rate, speed)
+}
+
+fn convert(decoder: impl rodio::Source + Send + 'static, rate: u32, speed: f32) -> Result<Stream> {
+    if decoder.channels().get() > 8 || !(8000..=192000).contains(&decoder.sample_rate().get()) {
+        return Err(Error::Invalid("audio format"));
     }
     let output_rate = ((rate as f32 / speed).round() as u32)
         .try_into()
@@ -279,6 +291,7 @@ pub(crate) struct Request<'a> {
     pub speed: f32,
     pub offset: u64,
     pub mode: Mode,
+    pub effects: bool,
     pub bed: Option<&'a Bed>,
 }
 impl Request<'_> {
@@ -371,8 +384,18 @@ impl Request<'_> {
                     c.gain,
                 ))
             }
-            Format::Encoded if self.mode == Mode::Track => {
-                let mut input = decode(path, self.rate, self.speed, self.offset)?;
+            Format::Encoded
+                if self.mode == Mode::Track
+                    || (self.effects
+                        && self.offset == 0
+                        && c.trim.is_none()
+                        && self.bed.is_none()) =>
+            {
+                let mut input = if repeat {
+                    loop_stream(path, self.rate, self.speed)?
+                } else {
+                    decode(path, self.rate, self.speed, self.offset)?
+                };
                 let first = Some([
                     input.next().ok_or(Error::Missing)?,
                     input.next().ok_or(Error::Missing)?,
@@ -417,6 +440,50 @@ mod tests {
         let mut raw = Raw::new(tmp, 48000, 3, true).unwrap();
         let got: Vec<_> = (0..7).map(|_| raw.frame().unwrap()[0]).collect();
         assert_eq!(got, [0.375, 0.5, 0.25, 0., 0.125, 0.25, 0.375]);
+    }
+    #[test]
+    fn long_effects_stream_and_wrap_without_a_pcm_copy() {
+        // Mono, signed 16-bit, 31s. This exceeds the decoded shot limit.
+        const FRAMES: u32 = 31 * PCM_RATE;
+        const BYTES: u32 = FRAMES * 2;
+        let mut wave = Vec::with_capacity(44 + BYTES as usize);
+        wave.extend_from_slice(b"RIFF");
+        wave.extend((36 + BYTES).to_le_bytes());
+        wave.extend_from_slice(b"WAVEfmt ");
+        wave.extend(16u32.to_le_bytes());
+        wave.extend(1u16.to_le_bytes()); // PCM
+        wave.extend(1u16.to_le_bytes()); // one channel
+        wave.extend(PCM_RATE.to_le_bytes());
+        wave.extend((PCM_RATE * 2).to_le_bytes());
+        wave.extend(2u16.to_le_bytes());
+        wave.extend(16u16.to_le_bytes());
+        wave.extend_from_slice(b"data");
+        wave.extend(BYTES.to_le_bytes());
+        wave.extend(8192i16.to_le_bytes());
+        wave.resize(44 + BYTES as usize, 0);
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("long.wav");
+        std::fs::write(&path, wave).unwrap();
+        let choice = Choice::new("test", 0.8);
+        for mode in [Mode::Shot, Mode::Loop] {
+            let request = Request {
+                choices: std::slice::from_ref(&choice),
+                rate: PCM_RATE,
+                speed: 1.0,
+                offset: 0,
+                mode,
+                effects: true,
+                bed: None,
+            };
+            let (mut pcm, gain) = request.open(&path, Format::Encoded, &choice).unwrap();
+            assert!(matches!(pcm, Pcm::Stream { .. }));
+            assert_eq!(gain, 0.8);
+            assert_eq!(pcm.frame(), Some([0.25; 2]));
+            for _ in 1..FRAMES {
+                assert_eq!(pcm.frame(), Some([0.; 2]));
+            }
+            assert_eq!(pcm.frame(), (mode == Mode::Loop).then_some([0.25; 2]));
+        }
     }
     #[test]
     fn transient_trim_leaves_no_step_at_either_edge() {

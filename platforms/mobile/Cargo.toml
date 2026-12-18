@@ -12,3 +12,4 @@ igmp-player = { path = "../../crates/player" }
 igmp-client = { path = "../../crates/client" }
 slint = {version = "=1.19.1", default-features = false, features = ["std","backend-android-activity-06","compat-1-18"]}
 jni = "=0.21.1"
+ndk = "=0.9.0"

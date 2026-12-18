@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 igmp-journal = { path = "../journal" }
 crossbeam-channel = "0.5"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 fastrand="2"
 igmp-protocol = { path = "../protocol" }
 serde = { version = "1", features = ["derive"] }

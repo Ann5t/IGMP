@@ -79,7 +79,7 @@ public final class Playback extends Service {
     private Notification notification() {
         boolean paused = host.phase == Host.PAUSED;
         return new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setSmallIcon(R.drawable.playing)
             .setContentTitle(title()).setContentText(host.label)
             .setCategory(Notification.CATEGORY_TRANSPORT)
             .setContentIntent(launch()).setOnlyAlertOnce(true).setShowWhen(false)

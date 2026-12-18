@@ -2259,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "igmp"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
  "cpal 0.18.2",
  "fastrand",
@@ -2269,12 +2269,14 @@ dependencies = [
  "png",
  "rodio",
  "slint",
+ "windows",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
 name = "igmp-android"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
  "jni 0.21.1",
  "slint",
@@ -2282,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-client"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
  "cpal 0.18.2",
  "igmp-player",
@@ -2293,7 +2295,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-core"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
  "fastrand",
  "igmp-journal",
@@ -2308,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-journal"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
  "fastrand",
  "serde_json",
@@ -2316,18 +2318,20 @@ dependencies = [
 
 [[package]]
 name = "igmp-mobile"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
  "igmp-client",
  "igmp-player",
  "jni 0.21.1",
+ "ndk 0.9.0",
  "slint",
 ]
 
 [[package]]
 name = "igmp-player"
-version = "0.1.17-dev"
+version = "0.1.18-dev"
 dependencies = [
+ "chrono",
  "crossbeam-channel",
  "fastrand",
  "igmp-journal",
