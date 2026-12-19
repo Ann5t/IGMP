@@ -52,6 +52,20 @@ class Diagnostics(unittest.TestCase):
         self.journal([("start", 0), ("failure", "Device"), ("exit", 0)])
         self.assertIn("recorded playback failure", logs.inspect(self.log)[1])
 
+    def test_shortfall_is_visible_before_next_sample_and_does_not_replace_totals(self):
+        rows = [("start", 0), ("output_confirmed", {}), ("next", 0),
+                ("output_shortfall", {"missing_frames": 2400, "device_opens": 2})]
+        self.journal(rows)
+        self.assertIn("missing_frames", logs.inspect(self.log)[1])
+        self.journal(rows + [("stopped", {"pack": "demo", "revision": 4,
+                                          "missing_frames": 7200}), ("exit", 0)])
+        code, text = self.run_command(self.log)
+        self.assertEqual(code, 1)
+        self.assertIn("first shortfall at 4 ms", text)
+        self.assertIn("after next at 3 ms", text)
+        self.assertIn("demo r4 missing_frames=7200", text)
+        self.assertNotIn("? r?", text)
+
     def test_report_uses_each_playbacks_latest_counter_even_after_a_failed_switch(self):
         data = {"pack": "demo", "revision": 4, "active_ms": 10, "consumed": 480}
         self.journal([("start", 0), ("output_confirmed", {}), ("health", data),

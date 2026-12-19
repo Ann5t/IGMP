@@ -9,7 +9,11 @@ use crate::{
     store::Cancel,
 };
 use igmp_protocol::*;
-use std::{collections::BTreeSet, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 /// An optional opening hint, never a stored preference. The reserved key
 /// cannot collide with an identifier in a signed settings schema. Both the
@@ -148,12 +152,32 @@ impl Budget {
         Ok(())
     }
 }
-/// A preview can end during a network outage. Remember only its eligible
-/// object IDs until the next cue. A matching download can end this rest early.
+/// The download worker can see which files merit an immediate notification,
+/// but only the owner can arm or dismiss a preview. Never used by audio I/O.
+#[derive(Clone, Default)]
+pub(crate) struct PreviewTargets(Arc<Mutex<BTreeSet<String>>>);
+
+impl PreviewTargets {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|ids| ids.contains(id))
+    }
+
+    fn replace(&self, ids: BTreeSet<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+    }
+}
+
 #[derive(Default)]
 struct PreviewRest {
-    candidates: BTreeSet<String>,
+    candidates: PreviewTargets,
     ready: bool,
+}
+
+impl PreviewRest {
+    fn clear(&mut self) {
+        self.candidates.replace(BTreeSet::new());
+        self.ready = false;
+    }
 }
 
 pub struct Session {
@@ -298,9 +322,14 @@ impl Session {
     pub fn set_effects(&mut self, value: u8) {
         self.mixer.effects = f32::from(value.min(100)) / 100.;
     }
-    pub(crate) fn assets_ready(&mut self, ids: &[String]) {
+    pub(crate) fn preview_targets(&self) -> PreviewTargets {
+        self.preview_rest.candidates.clone()
+    }
+    pub(crate) fn asset_ready(&mut self, id: &str) {
         let rest = &mut self.preview_rest;
-        if !rest.candidates.is_empty() && ids.iter().any(|id| rest.candidates.contains(id)) {
+        // The cue may have changed while the message was in flight.
+        if rest.candidates.contains(id) {
+            rest.candidates.replace(BTreeSet::new());
             rest.ready = true;
         }
     }
@@ -308,11 +337,8 @@ impl Session {
     /// Ended was already delivered, so let the pack select the current cue.
     /// Replaying a stale plan would leave the original alarm armed.
     pub(crate) fn recover_preview(&mut self) -> Result<()> {
-        if self.preview_rest.ready {
-            self.preview_rest = PreviewRest::default();
-            if !self.mixer.music_active() {
-                self.skip()?;
-            }
+        if std::mem::take(&mut self.preview_rest.ready) && !self.mixer.music_active() {
+            self.skip()?;
         }
         Ok(())
     }
@@ -435,23 +461,22 @@ impl Session {
             }
             Err(e) => return Err(e),
         }
-        if !self.preview_rest.candidates.is_empty()
-            && (matches!(input.event, Event::Next)
-                || plan
-                    .batches
-                    .iter()
-                    .flat_map(|batch| &batch.actions)
-                    .any(|action| {
-                        matches!(
-                            action,
-                            Action::Play {
-                                bus: Bus::Music,
-                                ..
-                            }
-                        )
-                    }))
+        if matches!(input.event, Event::Next)
+            || plan
+                .batches
+                .iter()
+                .flat_map(|batch| &batch.actions)
+                .any(|action| {
+                    matches!(
+                        action,
+                        Action::Play {
+                            bus: Bus::Music,
+                            ..
+                        }
+                    )
+                })
         {
-            self.preview_rest = PreviewRest::default();
+            self.preview_rest.clear();
         }
         self.due = plan
             .wake_ms
@@ -480,6 +505,13 @@ impl Session {
     fn dispatch(&mut self) -> Result<()> {
         for finished in std::mem::take(&mut self.mixer.ended) {
             if let Some(action) = finished.follow {
+                // Subscribe before the final cache check. A concurrent arrival
+                // must either be found there or wake the owner afterwards.
+                if let Action::Play { choices, .. } = &*action {
+                    self.preview_rest
+                        .candidates
+                        .replace(choices.iter().map(|c| c.asset.clone()).collect());
+                }
                 let handoff = Plan {
                     batches: vec![Batch {
                         at_frame: self.frame(),
@@ -493,16 +525,12 @@ impl Session {
                     .mixer
                     .prepare(&handoff, &self.package, false, &self.cancel)
                 {
-                    Ok(()) => continue,
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Err(_) => {
-                        if let Action::Play { choices, .. } = &handoff.batches[0].actions[0] {
-                            self.preview_rest = PreviewRest {
-                                candidates: choices.iter().map(|c| c.asset.clone()).collect(),
-                                ready: false,
-                            };
-                        }
+                    Ok(()) => {
+                        self.preview_rest.clear();
+                        continue;
                     }
+                    Err(Error::Cancelled) => return Err(Error::Cancelled),
+                    Err(_) => {}
                 }
             }
             self.event(Event::Ended {
@@ -553,7 +581,7 @@ impl Session {
 }
 
 #[cfg(test)]
-mod handoff_tests;
+pub(crate) mod handoff_tests;
 
 #[cfg(test)]
 mod tests {

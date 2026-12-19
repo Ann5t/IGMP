@@ -103,6 +103,8 @@ pub struct Progress {
     pub total: usize,
     pub done: usize,
     pub missing: usize,
+    /// Automatic retries are scheduled or in progress after the initial pass.
+    pub retrying: bool,
 }
 impl Progress {
     pub fn ready(&self) -> bool {
@@ -157,9 +159,10 @@ enum Message {
     Ready(u64, Result<Box<Session>>),
     Download {
         ticket: u64,
-        available: Vec<String>,
+        candidate: Option<String>,
         progress: Progress,
-        attempt: usize,
+        completed_attempt: Option<usize>,
+        deferred: Vec<String>,
         problem: Option<Problem>,
     },
     Image(u64, Option<PathBuf>),

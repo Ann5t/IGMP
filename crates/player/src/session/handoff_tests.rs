@@ -86,6 +86,20 @@ fn completed_preview(s: &mut Session) {
     assert_eq!(s.idle_frames(), Some(0));
 }
 
+/// Keep the lab alive while the real transport worker resolves its cache.
+pub(crate) fn late_track() -> (Lab, Session) {
+    let Fixture {
+        _lab,
+        mut session,
+        path,
+        pcm,
+    } = fixture(true, &["preview", "full"]);
+    completed_preview(&mut session);
+    assert_eq!(session.render(4800, &mut vec![]).unwrap(), 0);
+    fs::write(path, pcm).unwrap();
+    (_lab, session)
+}
+
 #[test]
 fn one_ready_object_follows_the_preview_before_the_normal_gap() {
     let Fixture {
@@ -158,11 +172,15 @@ fn confirmed_late_object_resumes_only_its_preview_rest_once() {
     completed_preview(&mut session);
     assert_eq!(session.render(4800, &mut vec![]).unwrap(), 0);
     session.advance_silence(40 * 24_000).unwrap();
-    session.assets_ready(&["other".into()]);
+    let targets = session.preview_targets();
+    assert!(targets.contains("full"));
+    assert!(!targets.contains("other"));
+    session.asset_ready("other");
     session.recover_preview().unwrap();
     assert_eq!(session.idle_frames(), Some(1160 * 24_000));
     fs::write(path, pcm).unwrap();
-    session.assets_ready(&["full".into()]);
+    session.asset_ready("full");
+    assert!(!targets.contains("full"));
     // Receiving a download on a paused deck cannot start the track.
     assert!(session.take_started().is_empty());
     assert_eq!(session.idle_frames(), Some(1160 * 24_000));
@@ -172,7 +190,7 @@ fn confirmed_late_object_resumes_only_its_preview_rest_once() {
     assert_eq!(session.render(4800, &mut block).unwrap(), 2400);
     assert!(block.iter().any(|v| *v > 0.));
     assert_eq!(session.render(4800, &mut block).unwrap(), 0);
-    session.assets_ready(&["full".into()]);
+    session.asset_ready("full");
     session.recover_preview().unwrap();
     assert_eq!(session.idle_frames(), Some(1200 * 24_000));
     assert!(session.take_started().is_empty());
@@ -192,8 +210,8 @@ fn delayed_notification_cannot_replace_a_new_selection() {
     session.skip().unwrap();
     assert_eq!(session.take_started(), ["preview"]);
     fs::write(path, pcm).unwrap();
-    session.assets_ready(&["full".into()]);
+    session.asset_ready("full");
     session.recover_preview().unwrap();
     assert!(session.take_started().is_empty());
-    assert!(session.preview_rest.candidates.is_empty());
+    assert!(!session.preview_targets().contains("full"));
 }

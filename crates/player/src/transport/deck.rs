@@ -37,6 +37,7 @@ pub(super) struct Deck {
     last_frames: u64,
     frames: u64,
     missed: u64,
+    reported_shortfall: bool,
     underruns: u64,
     priority_denied: u64,
     paused: bool,
@@ -58,6 +59,7 @@ impl Deck {
             last_frames: 0,
             frames: 0,
             missed: 0,
+            reported_shortfall: false,
             underruns: 0,
             priority_denied: 0,
             paused: false,
@@ -86,6 +88,16 @@ impl Deck {
     }
     pub fn missed(&self) -> u64 {
         self.missed + self.pipe.as_ref().map_or(0, Pipe::missing)
+    }
+    // Sample the existing counter on the owner thread. A struggling device
+    // must not cause repeated writes, even across a stream reopen.
+    pub fn take_first_shortfall(&mut self) -> Option<u64> {
+        if self.reported_shortfall {
+            return None;
+        }
+        let frames = self.missed();
+        self.reported_shortfall = frames > 0;
+        self.reported_shortfall.then_some(frames)
     }
     pub fn waiting(&self) -> bool {
         !self.session.music_active()
@@ -263,6 +275,25 @@ fn duration(frames: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_the_first_real_shortfall_once_across_reopens() {
+        let (_lab, session) = crate::session::handoff_tests::late_track();
+        let mut deck = Deck::new(session);
+        for expected in [Some(2), None] {
+            let (pipe, mut reader) = Pipe::new(100);
+            pipe.drained(true);
+            deck.pipe = Some(pipe);
+            reader.fill(&mut [0.; 4], RATE, 2, |v| v);
+            assert_eq!(deck.take_first_shortfall(), None);
+            deck.pipe.as_ref().unwrap().drained(false);
+            reader.fill(&mut [0.; 4], RATE, 2, |v| v);
+            deck.flush();
+            assert_eq!(deck.take_first_shortfall(), expected);
+            assert_eq!(deck.take_first_shortfall(), None);
+        }
+        assert_eq!(deck.missed(), 4);
+    }
 
     #[test]
     fn adjacent_gaps_hold_cadence_across_callback_jitter_but_never_catch_up_after_sleep() {

@@ -235,6 +235,7 @@ fn four_layouts_use_the_same_touch_targets() {
                 done: 43,
                 total: 80,
                 missing: 0,
+                retrying: false,
             };
             apply(&v, None, &s);
             if let Some(note) = a.as_ref().and_then(|a| a.4.as_ref()) {
@@ -260,6 +261,27 @@ fn four_layouts_use_the_same_touch_targets() {
             click(middle + key + 18., y);
             assert_eq!(v.get_panel(), 2, "settings button at {width}");
             capture(&window, &format!("settings-{i}"), width, height);
+            if i == 0 {
+                let mut offline = s.clone();
+                offline.progress = Progress {
+                    done: 169,
+                    total: 169,
+                    missing: 25,
+                    retrying: true,
+                };
+                apply(&v, Some(&s), &offline);
+                assert!(v.get_incomplete());
+                assert_eq!(v.get_progress(), "自动重试中 · 尚缺 25 个文件");
+                capture(&window, "retrying", width, height);
+                let mut complete = offline.clone();
+                complete.progress.retrying = false;
+                complete.progress.missing = 0;
+                apply(&v, Some(&offline), &complete);
+                assert!(!v.get_incomplete());
+                assert_eq!(v.get_progress(), "可离线播放");
+                assert_eq!(v.get_panel(), 2);
+                apply(&v, Some(&complete), &s);
+            }
             if i == 1 {
                 v.set_panel(4);
                 capture(&window, "about", width, height);

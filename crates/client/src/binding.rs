@@ -416,6 +416,12 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         String::new()
     } else if p.ready() {
         tr("Available offline", "可离线播放").to_owned()
+    } else if p.retrying {
+        if zh {
+            format!("自动重试中 · 尚缺 {} 个文件", p.missing)
+        } else {
+            format!("Retrying · {} remaining", p.missing)
+        }
     } else if p.done == p.total {
         if zh {
             format!("可播放，还有 {} 个文件未就绪", p.missing)
@@ -426,6 +432,7 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         format!("{}  {}/{}", tr("Preparing", "正在准备"), p.done, p.total)
     };
     v.set_progress(info.into());
+    // Keep manual recovery reachable during the longer automatic backoff.
     v.set_incomplete(p.total > 0 && p.done == p.total && !p.ready());
     let previous = old.and_then(|x| x.current.as_ref());
     if let Some(current) = &s.current {

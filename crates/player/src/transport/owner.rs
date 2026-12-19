@@ -57,6 +57,7 @@ pub(super) struct Owner {
     refresh: Cancel,
     portrait: bool,
     assets: Vec<String>,
+    deferred: Vec<String>,
     seen_events: u64,
     chosen_at: Instant,
     last_save: Instant,
@@ -103,6 +104,7 @@ impl Owner {
             refresh: Cancel::default(),
             portrait: false,
             assets: vec![],
+            deferred: vec![],
             seen_events: 0,
             chosen_at: Instant::now(),
             last_save: Instant::now(),
@@ -160,7 +162,19 @@ impl Owner {
         self.log("library_request", json!(0));
         jobs::index(self.store.clone(), self.mail.clone(), self.refresh.clone());
     }
+    fn report_shortfall(&mut self) {
+        let Some(d) = &mut self.active else { return };
+        if let Some(frames) = d.take_first_shortfall() {
+            let sample = json!({
+                "pack": d.session.package().release().id, "revision": d.session.package().release().revision,
+                "missing_frames": frames, "consumed": d.frames(), "device_opens": d.opens,
+                "active_ms": d.session.elapsed_ms(),
+            });
+            self.log("output_shortfall", sample);
+        }
+    }
     fn snapshot_metrics(&mut self, event: &'static str) {
+        self.report_shortfall();
         let Some(d) = &self.active else { return };
         let m = d.session.metrics();
         self.log(event,json!({"pack":d.session.package().release().id,"revision":d.session.package().release().revision,
@@ -330,6 +344,7 @@ impl Owner {
         self.view.current = None;
         self.view.progress = Progress::default();
         self.assets.clear();
+        self.deferred.clear();
         self.fetch.restart();
         self.image.restart();
         self.seen_events = 0;
@@ -359,18 +374,32 @@ impl Owner {
         );
     }
     fn prefetch(&mut self) {
-        let Some(deck) = &self.active else { return };
-        if self.assets.is_empty() {
+        if self.active.is_none() || self.assets.is_empty() {
             return;
         }
-        let (id, token) = self.fetch.restart();
+        self.deferred.clear();
         self.view.progress = Progress {
             total: self.assets.len(),
             ..Progress::default()
         };
+        self.fetch_assets(self.assets.clone());
+    }
+    fn recheck_deferred(&mut self) {
+        if self.trial || self.deferred.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.deferred);
+        self.view.progress.retrying = true;
+        self.fetch_assets(pending);
+    }
+    fn fetch_assets(&mut self, ids: Vec<String>) {
+        let Some(deck) = &self.active else { return };
+        let (id, token) = self.fetch.restart();
         jobs::assets(
-            self.assets.clone(),
+            ids,
+            self.view.progress,
             deck.session.package().clone(),
+            deck.session.preview_targets(),
             id,
             token,
             self.mail.clone(),
@@ -378,6 +407,7 @@ impl Owner {
         self.dirty = true;
     }
     fn sync_view(&mut self) {
+        self.report_shortfall();
         let phase = if self.active.is_none() {
             Phase::Idle
         } else if self.paused {
@@ -472,6 +502,7 @@ impl Owner {
             }
             self.paused = false;
             self.log("resume", json!(0));
+            self.recheck_deferred();
         } else if self.view.loading.is_none() && self.view.consent.is_none() {
             if let Some(id) = self.profile.active.clone() {
                 self.choose(id, Target::Play)?;
@@ -508,6 +539,7 @@ impl Owner {
         self.active = None;
         self.view.current = None;
         self.view.progress = Progress::default();
+        self.deferred.clear();
         self.paused = false;
         self.seen_events = 0;
     }
@@ -535,6 +567,7 @@ impl Owner {
                     d.flush();
                     d.session.skip()?;
                     self.log("next", json!(0));
+                    self.recheck_deferred();
                 }
             }
             Command::Setting(k, v) => {
@@ -664,21 +697,23 @@ impl Owner {
             Message::Ready(ticket, r) => self.prepared(ticket, r),
             Message::Download {
                 ticket,
-                available,
+                candidate,
                 progress: p,
-                attempt,
+                completed_attempt,
+                deferred,
                 problem,
             } if ticket == self.fetch.ticket => {
                 self.view.progress = p;
-                if !available.is_empty()
+                self.deferred = deferred;
+                if let Some(id) = candidate
                     && let Some(deck) = &mut self.active
                 {
-                    deck.session.assets_ready(&available);
+                    deck.session.asset_ready(&id);
                 }
                 if self.view.problem.is_none() && self.view.loading.is_none() && !self.trial {
                     self.view.problem = problem;
                 }
-                if p.done == p.total {
+                if let Some(attempt) = completed_attempt {
                     let stats = self.store.stats();
                     self.log(
                         "prepared_resources",
@@ -792,6 +827,66 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_play_and_next_recheck_only_network_failures_once() {
+        for command in [Command::Play, Command::Next] {
+            let (lab, session) = crate::session::handoff_tests::late_track();
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut owner = Owner::new(
+                lab.store.clone(),
+                Profile::default(),
+                Journal::open(&lab.temp.path().join("log")).unwrap(),
+                Box::new(|_| panic!("no device on the download worker")),
+                Mailbox {
+                    tx,
+                    owner: thread::current(),
+                },
+                true,
+            );
+            owner.active = Some(Deck::new(session));
+            owner.assets = vec!["full".into(), "preview".into()];
+            owner.paused = true;
+            let progress = Progress {
+                total: 2,
+                done: 2,
+                missing: 1,
+                retrying: false,
+            };
+            for ticket in [1, 0] {
+                owner.message(Message::Download {
+                    ticket,
+                    candidate: None,
+                    progress,
+                    completed_attempt: Some(3),
+                    deferred: vec!["full".into()],
+                    problem: None,
+                });
+                if ticket == 1 {
+                    owner.command(Command::Play).unwrap();
+                    assert_eq!(owner.fetch.ticket, 0, "stale job");
+                }
+            }
+            owner.command(command.clone()).unwrap();
+            owner.command(Command::Play).unwrap();
+            assert_eq!(owner.fetch.ticket, 1);
+            assert!(owner.view.progress.retrying);
+            let msg = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert!(matches!(
+                &msg,
+                Message::Download {
+                    completed_attempt: Some(0),
+                    ..
+                }
+            ));
+            owner.message(msg);
+            assert!(owner.view.progress.ready());
+            assert_eq!(owner.view.progress.total, 2);
+            owner.command(Command::Play).unwrap();
+            assert_eq!(owner.fetch.ticket, 1);
+        }
+    }
+
     #[test]
     fn countdown_changes_only_the_last_ten_seconds_and_never_increases_gain() {
         for volume in [0, 1, 17, 70, 100] {

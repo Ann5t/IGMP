@@ -546,6 +546,47 @@ fn slow_playlist_starts_before_preload_and_counts_every_track_for_offline_use() 
 }
 
 #[test]
+fn a_recovered_track_is_reported_while_the_next_retry_is_still_blocked() {
+    use crate::host::{Host, consume};
+    let lab = Lab::new();
+    playlist(&lab, 3);
+    let mut requests = [0; 3];
+    let (unblock, blocked) = std::sync::mpsc::channel();
+    let (_endpoint, store) = serve(&lab, move |_, _, body| {
+        if body.len() == 48_000 {
+            let index = (body[1] / 4 - 1) as usize;
+            requests[index] += 1;
+            if index > 0 && requests[index] == 1 {
+                let mut failure = Reply::ok(vec![]);
+                failure.status = "503 Service Unavailable";
+                return failure;
+            }
+            if index == 2 {
+                assert_eq!(requests, [1, 2, 2]);
+                let _ = blocked.recv_timeout(Duration::from_secs(3));
+            }
+        }
+        Reply::ok(body)
+    });
+    let h = Host::new(&store);
+    h.select("lake");
+    let mut reader = h.device();
+    assert!(consume(&mut reader) > 0.);
+    let first = h.until(|s| s.progress.done == 3);
+    assert_eq!(first.progress.missing, 2);
+    assert!(first.progress.retrying);
+    let partial = h.until(|s| s.progress.missing < 2);
+    assert_eq!(
+        partial.progress.missing, 1,
+        "do not wait for the whole retry batch"
+    );
+    assert!(partial.playing() && partial.progress.retrying && partial.problem.is_none());
+    unblock.send(()).unwrap();
+    assert!(!h.until(|s| s.progress.ready()).progress.retrying);
+    assert!(h.outputs.try_recv().is_err());
+}
+
+#[test]
 fn a_brief_outage_recovers_in_the_background_without_restarting_ready_tracks() {
     use crate::host::{Host, consume};
     let lab = Lab::new();

@@ -37,6 +37,16 @@ def playback_counters(events):
 
 
 def playback_summary(events):
+    control = None
+    for row in events:
+        event = row["event"]
+        if event in ("output_confirmed", "next", "resume", "pause", "interrupt"):
+            control = f"{event} at {row['elapsed_ms']} ms"
+        elif event in ("stopped", "suspended"):
+            control = None
+        elif event == "output_shortfall":
+            context = f" after {control}" if control else ""
+            yield f"  first shortfall at {row['elapsed_ms']} ms{context}"
     for sample in playback_counters(events):
         fields = ("active_ms", "consumed", "device_opens", "device_resumes",
                   "device_warnings", *AUDIO_FAULTS)
@@ -102,7 +112,9 @@ def inspect(path):
         errors.append("recorded playback failure")
     faults = set()
     for row in events:
-        if row["event"] not in METRICS or not isinstance(row.get("value"), dict):
+        if row["event"] not in METRICS and row["event"] != "output_shortfall":
+            continue
+        if not isinstance(row.get("value"), dict):
             continue
         for field in AUDIO_FAULTS:
             counter = row["value"].get(field, 0)

@@ -3,7 +3,7 @@ param(
     [switch]$Lab,
     [switch]$X86Only,
     [switch]$Bundled,
-    [int]$Code = 18
+    [int]$Code = 19
 )
 # -Bundled is the independent listening preview. The original debug flavor still supports ADB pairing.
 $ErrorActionPreference = 'Stop'
