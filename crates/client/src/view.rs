@@ -128,6 +128,7 @@ slint::slint! {
         in property<bool> cached;
         in property<string> library-problem;
         in property<bool> local-library;
+        callback source-note(string, int, bool) -> string;
         in property<bool> has-last;
         in property<bool> refreshing;
         in property<int> mix;

@@ -15,7 +15,8 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-android", "x86_64-linux-android")
+TARGETS = ("x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-android",
+           "x86_64-linux-android", "aarch64-unknown-linux-ohos")
 PREFIXES = ("license", "licence", "notice", "copying", "copyright")
 
 

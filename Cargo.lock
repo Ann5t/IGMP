@@ -2309,6 +2309,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "igmp-harmony"
+version = "0.1.21-preview.1"
+dependencies = [
+ "bytemuck",
+ "cc",
+ "fontique",
+ "i-slint-core",
+ "igmp-client",
+ "igmp-player",
+ "png",
+ "serde_json",
+ "slint",
+ "tempfile",
+]
+
+[[package]]
 name = "igmp-journal"
 version = "0.1.21-preview.1"
 dependencies = [

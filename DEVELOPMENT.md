@@ -53,6 +53,8 @@ python -B tools/runtime_notices.py android --soundscapes ../IGMP-Soundscapes --o
 pwsh -File tools/android-preview.ps1 -Bundled -Notices out/android-notices.zip
 ```
 
+**HarmonyOS** 面向 ARM64 手机和平板的[本机试听工程](platforms/harmony/README.md)使用同一份预览目录。生成的 HAP 未签名，请用 DevEco Studio 绑定测试设备。真机后台播放和耗电待验证。
+
 ### 公开预览版
 
 源码包包括同一版本的两个仓库和 `cargo/` 中未修改的依赖源码归档。解压后进入 `IGMP/`，从上面的声景库构建指令开始。Cargo 默认按锁文件取依赖，构建工具及平台 SDK 仍需单独安装。自编译时会生成自己的声景校验密钥。

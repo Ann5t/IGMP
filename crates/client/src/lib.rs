@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #[cfg(feature = "ui")]
 pub mod binding;
+#[cfg(not(target_env = "ohos"))]
 pub mod device;
 #[cfg(all(test, feature = "ui", not(target_os = "android")))]
 mod screens;

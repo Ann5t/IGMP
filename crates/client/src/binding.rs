@@ -398,10 +398,17 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         v.set_packs(rows(s.items.iter().map(|row| {
             let name = row.title.get(zh);
             let size = row.bytes as f64 / 1048576.;
+            let source = if row.included {
+                v.invoke_source_note(row.id.as_str().into(), row.revision as i32, zh)
+            } else {
+                SharedString::default()
+            };
             let status = if !row.supported {
                 tr("Update IGMP to use", "需更新 IGMP").to_string()
             } else if row.update {
                 tr("Update available", "有可用更新").to_string()
+            } else if !source.is_empty() {
+                source.to_string()
             } else if row.installed {
                 tr("Installed", "已安装").to_string()
             } else if row.included {

@@ -1,0 +1,30 @@
+[package]
+name = "igmp-harmony"
+license.workspace = true
+edition.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bytemuck = "1"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+png = "0.18"
+igmp-client = { path = "../../crates/client" }
+igmp-player = { path = "../../crates/player" }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "renderer-software", "compat-1-18"] }
+serde_json = "1"
+tempfile = "3"
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+igmp-client = { path = "../../crates/client" }
+igmp-player = { path = "../../crates/player" }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "renderer-software", "compat-1-18"] }
+i-slint-core = { version = "=1.19.1", features = ["image-decoders"] }
+fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+serde_json = "1"

@@ -7,9 +7,11 @@ license.workspace = true
 [dependencies]
 igmp-player = { path = "../player" }
 igmp-protocol = { path = "../protocol" }
+
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
 cpal = "0.18.2"
 
-[target.'cfg(target_os="linux")'.dependencies]
+[target.'cfg(all(target_os="linux", not(target_env="ohos")))'.dependencies]
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
 
 [dev-dependencies]
@@ -19,8 +21,11 @@ png = "0.18"
 default = ["ui"]
 ui = ["dep:slint"]
 
-[target.'cfg(not(target_os="android"))'.dependencies]
+[target.'cfg(not(any(target_os="android", target_env="ohos")))'.dependencies]
 slint = {version = "=1.19.1", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts","compat-1-18"]}
+
+[target.'cfg(target_env="ohos")'.dependencies]
+slint = {version = "=1.19.1", optional = true, default-features = false, features = ["std", "renderer-software", "compat-1-18"]}
 
 [target.'cfg(target_os="android")'.dependencies]
 slint = {version = "=1.19.1", optional = true, default-features = false, features = ["std","backend-android-activity-06","compat-1-18"]}

@@ -20,11 +20,12 @@ TARGETS = {
     "windows": ("x86_64-pc-windows-msvc",),
     "linux": ("x86_64-unknown-linux-gnu",),
     "android": ("aarch64-linux-android", "x86_64-linux-android"),
+    "harmony": ("aarch64-unknown-linux-ohos",),
 }
 
 
 def dependencies(platform, soundscapes):
-    binary = "igmp-mobile" if platform == "android" else "igmp"
+    binary = {"android": "igmp-mobile", "harmony": "igmp-harmony"}.get(platform, "igmp")
     packages = set()
     for target in TARGETS[platform]:
         tree = subprocess.check_output([
