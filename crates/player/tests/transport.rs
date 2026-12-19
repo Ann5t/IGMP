@@ -308,7 +308,11 @@ fn stopping_or_switching_during_a_long_rest_includes_the_rest_in_the_last_checkp
         let mut h = Host::new(&lab.store);
         h.select("a");
         let mut reader = h.device();
-        for _ in 0..20 {
+        // Wait for the first output to be committed before consuming the
+        // remaining 50 ms blocks faster than real time.
+        assert!(consume(&mut reader) > 0.);
+        h.until(|s| s.phase == Phase::Playing);
+        for _ in 1..20 {
             std::thread::sleep(Duration::from_millis(12));
             assert!(consume(&mut reader) > 0.);
         }
@@ -356,16 +360,23 @@ fn a_short_gap_keeps_the_same_device_and_no_new_callback_is_required() {
     let mut release = lab.release("lake", 1, 0);
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(lab.location(&release.manifest)).unwrap()).unwrap();
+    // Fit the first track in one 50 ms callback. A simulated device running
+    // faster than real time must not race the initial profile write. A different
+    // level on the next track also distinguishes it from leftover audio.
+    let intro = lab.blob(&512_i16.to_le_bytes().repeat(1200));
+    release.download_bytes += intro.size;
+    manifest["assets"]["intro"] = serde_json::json!({
+        "format": "pcm", "source": {"type": "library", "file": intro}
+    });
+    manifest["program"]["tracks"] = serde_json::json!(["intro", "song"]);
     manifest["program"]["gap_ms"] = 300.into();
     release.manifest = lab.blob(&serde_json::to_vec(&manifest).unwrap());
     lab.index(1, vec![release]);
     let h = Host::new(&lab.store);
     h.select("lake");
     let mut reader = h.device();
-    for _ in 0..20 {
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(consume(&mut reader) > 0.);
-    }
+    let first = consume(&mut reader);
+    assert!(first > 0.);
     let end = Instant::now();
     h.until(|s| s.phase == Phase::Gap);
     h.until(|s| s.phase == Phase::Playing);
@@ -374,7 +385,7 @@ fn a_short_gap_keeps_the_same_device_and_no_new_callback_is_required() {
         h.outputs.try_recv().is_err(),
         "device reopened between adjacent tracks"
     );
-    assert!(consume(&mut reader) > 0.);
+    assert_eq!(consume(&mut reader), first * 2.);
 }
 
 #[test]
