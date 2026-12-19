@@ -10,7 +10,7 @@
 
 ### Windows 与 Linux
 
-在 IGMP 根目录执行下列命令。需要 Rust stable、Python 3.11+。Linux 同时需要构建工具、pkg-config、ALSA 开发库、可用的 PulseAudio 兼容服务和系统字体。
+首次试听请按[从源码运行](README.md#在源码工作区运行)准备两个仓库。下方命令用于离线测试，不下载游戏音频。需要 Rust stable、Python 3.11+，Windows 需要 MSVC。Linux 同时需要构建工具、pkg-config、ALSA 开发库、可用的 PulseAudio 兼容服务和系统字体。在 IGMP 根目录执行。
 
 ```sh
 rustup target add wasm32-unknown-unknown
