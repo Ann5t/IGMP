@@ -40,7 +40,7 @@ static void failed(OH_AudioRenderer *renderer, void *context, OH_AudioStream_Res
     igmp_lost(context);
 }
 
-int igmp_audio_open(void *context, OH_AudioRenderer **renderer) {
+int igmp_audio_open(void *context, OH_AudioRenderer **renderer, int32_t block) {
     OH_AudioStreamBuilder *builder = NULL;
     *renderer = NULL;
     if (OH_AudioStreamBuilder_Create(&builder, AUDIOSTREAM_TYPE_RENDERER)) return -1;
@@ -54,20 +54,39 @@ int igmp_audio_open(void *context, OH_AudioRenderer **renderer) {
               OH_AudioStreamBuilder_SetRendererWriteDataCallback(builder, write_audio, context) ||
               OH_AudioStreamBuilder_SetRendererInterruptCallback(builder, interrupted, context) ||
               OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(builder, route, context) ||
-              OH_AudioStreamBuilder_SetRendererErrorCallback(builder, failed, context) ||
-              OH_AudioStreamBuilder_GenerateRenderer(builder, renderer);
+              OH_AudioStreamBuilder_SetRendererErrorCallback(builder, failed, context);
+    if (!err) {
+        // Ask for one 50 ms mixer block per callback on the normal route.
+        // A rejected hint leaves the system default usable. write_audio
+        // always honours the byte count supplied by the system.
+        if (OH_AudioStreamBuilder_SetFrameSizeInCallback(builder, block)) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, 0x1001, "IGMP", "OHAudio using default callback size");
+        }
+        err = OH_AudioStreamBuilder_GenerateRenderer(builder, renderer);
+    }
     OH_AudioStreamBuilder_Destroy(builder);
     // The owner must release even a partially initialized renderer.
-    return err || !*renderer || OH_AudioRenderer_Start(*renderer);
+    if (err || !*renderer || OH_AudioRenderer_Start(*renderer)) return -1;
+    int32_t actual = 0;
+    if (!OH_AudioRenderer_GetFrameSizeInCallback(*renderer, &actual)) {
+        OH_LOG_Print(LOG_APP, LOG_INFO, 0x1001, "IGMP",
+                     "OHAudio requested=%{public}d callback_frames=%{public}d", block, actual);
+    }
+    return 0;
+}
+
+int64_t igmp_audio_underflows(OH_AudioRenderer *renderer) {
+    uint32_t count = 0;
+    if (OH_AudioRenderer_GetUnderflowCount(renderer, &count)) return -1;
+    return (int64_t)count;
 }
 
 static void report(OH_AudioRenderer *renderer) {
-    uint32_t count = 0;
+    int64_t count = igmp_audio_underflows(renderer);
     int64_t frames = 0;
-    if (!OH_AudioRenderer_GetUnderflowCount(renderer, &count) &&
-        !OH_AudioRenderer_GetFramesWritten(renderer, &frames)) {
+    if (count >= 0 && !OH_AudioRenderer_GetFramesWritten(renderer, &frames)) {
         OH_LOG_Print(LOG_APP, LOG_INFO, 0x1001, "IGMP",
-                     "OHAudio frames=%{public}lld underruns=%{public}u", (long long)frames, count);
+                     "OHAudio frames=%{public}lld underruns=%{public}u", (long long)frames, (unsigned)count);
     }
 }
 

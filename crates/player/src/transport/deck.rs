@@ -37,6 +37,7 @@ pub(super) struct Deck {
     last_frames: u64,
     frames: u64,
     missed: u64,
+    max_callback_frames: usize,
     reported_shortfall: bool,
     underruns: u64,
     priority_denied: u64,
@@ -59,6 +60,7 @@ impl Deck {
             last_frames: 0,
             frames: 0,
             missed: 0,
+            max_callback_frames: 0,
             reported_shortfall: false,
             underruns: 0,
             priority_denied: 0,
@@ -89,6 +91,10 @@ impl Deck {
     pub fn missed(&self) -> u64 {
         self.missed + self.pipe.as_ref().map_or(0, Pipe::missing)
     }
+    pub fn max_callback_frames(&self) -> usize {
+        self.max_callback_frames
+            .max(self.pipe.as_ref().map_or(0, Pipe::max_callback_frames))
+    }
     // Sample the existing counter on the owner thread. A struggling device
     // must not cause repeated writes, even across a stream reopen.
     pub fn take_first_shortfall(&mut self) -> Option<u64> {
@@ -116,6 +122,7 @@ impl Deck {
         if let Some(p) = self.pipe.take() {
             self.frames += p.consumed();
             self.missed += p.missing();
+            self.max_callback_frames = self.max_callback_frames.max(p.max_callback_frames());
             self.underruns += p.underruns();
             self.priority_denied += p.priority_denied();
         }
@@ -293,6 +300,7 @@ mod tests {
             assert_eq!(deck.take_first_shortfall(), None);
         }
         assert_eq!(deck.missed(), 4);
+        assert_eq!(deck.max_callback_frames(), 2);
     }
 
     #[test]

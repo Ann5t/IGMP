@@ -2,12 +2,13 @@
 //! No locks, decoding, filesystem or ArkTS calls on the write callback.
 use igmp_player::{
     Error, Result,
-    output::{Fault, OpenDevice, RATE, Reader, Stream},
+    output::{BLOCK, Fault, OpenDevice, RATE, Reader, Stream},
 };
 use std::{cell::UnsafeCell, ffi::c_void, ptr::NonNull};
 
 unsafe extern "C" {
-    fn igmp_audio_open(context: *mut c_void, renderer: *mut *mut c_void) -> i32;
+    fn igmp_audio_open(context: *mut c_void, renderer: *mut *mut c_void, block: i32) -> i32;
+    fn igmp_audio_underflows(renderer: *mut c_void) -> i64;
     fn igmp_audio_pause(renderer: *mut c_void) -> i32;
     fn igmp_audio_resume(renderer: *mut c_void) -> i32;
     fn igmp_audio_close(renderer: *mut c_void) -> i32;
@@ -40,6 +41,11 @@ unsafe extern "C" fn igmp_lost(context: *mut Feed) {
 }
 
 impl Stream for Native {
+    fn underflow_count(&self) -> Option<u32> {
+        // SAFETY: the owner holds the renderer until Drop. A negative result
+        // means the system counter could not be sampled.
+        u32::try_from(unsafe { igmp_audio_underflows(self.renderer.as_ptr()) }).ok()
+    }
     fn pause(&self) -> Result<()> {
         // SAFETY: the playback owner serializes all operations.
         match unsafe { igmp_audio_pause(self.renderer.as_ptr()) } {
@@ -76,7 +82,8 @@ pub fn output() -> OpenDevice {
         })));
         let mut renderer = std::ptr::null_mut();
         // SAFETY: pointer is stable across moves of Native and owned until Drop.
-        let result = unsafe { igmp_audio_open(context.as_ptr().cast(), &mut renderer) };
+        let result =
+            unsafe { igmp_audio_open(context.as_ptr().cast(), &mut renderer, BLOCK as i32) };
         let Some(renderer) = NonNull::new(renderer) else {
             // SAFETY: no renderer was created, so no callback owns this pointer.
             unsafe { drop(Box::from_raw(context.as_ptr())) };

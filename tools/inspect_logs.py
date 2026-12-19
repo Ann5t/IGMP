@@ -46,10 +46,16 @@ def playback_summary(events):
             control = None
         elif event == "output_shortfall":
             context = f" after {control}" if control else ""
-            yield f"  first shortfall at {row['elapsed_ms']} ms{context}"
+            sample = row.get("value")
+            detail = ""
+            if isinstance(sample, dict):
+                for key in ("missing_frames", "consumed", "max_callback_frames"):
+                    if type(sample.get(key)) is int:
+                        detail += f" {key}={sample[key]}"
+            yield f"  first shortfall at {row['elapsed_ms']} ms{context}{detail}"
     for sample in playback_counters(events):
         fields = ("active_ms", "consumed", "device_opens", "device_resumes",
-                  "device_warnings", *AUDIO_FAULTS)
+                  "device_warnings", *AUDIO_FAULTS, "max_callback_frames")
         counters = " ".join(f"{k}={sample[k]}" for k in fields if k in sample)
         yield f"  {sample.get('pack', '?')} r{sample.get('revision', '?')} {counters}"
 

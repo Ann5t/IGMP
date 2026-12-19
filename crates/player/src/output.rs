@@ -5,18 +5,32 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     thread::Thread,
 };
 
 pub const RATE: u32 = 48000;
-pub(crate) const BLOCK: usize = 2400;
-pub(crate) const BUFFERS: usize = 4;
+/// Frames per mixer block at the native sample rate.
+pub const BLOCK: usize = 2400;
+// A normal OHAudio route can pull three 100 ms buffers during startup
+// even when the driver ignores our preferred callback size. Keep the
+// reserve bounded and leave other platforms' render-ahead unchanged.
+const OHOS_BUFFERS: usize = 6;
+pub(crate) const BUFFERS: usize = if cfg!(target_env = "ohos") {
+    OHOS_BUFFERS
+} else {
+    4
+};
 
 pub trait Stream {
     fn pause(&self) -> Result<()>;
     fn resume(&self) -> Result<()>;
+    /// Cumulative driver counter for backends without an underrun event.
+    /// Only called by the owner when sampling diagnostics or closing a pipe.
+    fn underflow_count(&self) -> Option<u32> {
+        None
+    }
 }
 pub type OpenDevice = Box<dyn FnMut(Reader) -> Result<Box<dyn Stream>> + Send>;
 
@@ -27,6 +41,7 @@ struct State {
     quiet: AtomicBool,
     played: AtomicU64,
     missing: AtomicU64,
+    max_callback_frames: AtomicUsize,
     underruns: AtomicU64,
     priority_denied: AtomicU64,
     volume: AtomicU8,
@@ -125,6 +140,14 @@ impl Reader {
             out.fill(zero);
             return;
         }
+        // This reader is the single writer. Sample actual requests, even
+        // when the driver selected a different size from the requested one.
+        let frames = out.len() / channels;
+        if frames > self.state.max_callback_frames.load(Ordering::Relaxed) {
+            self.state
+                .max_callback_frames
+                .store(frames, Ordering::Relaxed);
+        }
         let volume = f32::from(self.state.volume.load(Ordering::Relaxed)) / 100.;
         let mut chunks = out.chunks_exact_mut(channels);
         let mut missing = 0;
@@ -144,7 +167,7 @@ impl Reader {
         }
         chunks.into_remainder().fill(zero);
         if missing > 0 && !self.state.drained.load(Ordering::Acquire) {
-            self.state.missing.fetch_add(missing, Ordering::Relaxed);
+            self.state.missing.fetch_add(missing, Ordering::Release);
         }
     }
 }
@@ -161,8 +184,11 @@ pub(crate) struct Pipe {
 }
 impl Pipe {
     pub fn new(volume: u8) -> (Self, Reader) {
-        let (tx, rx) = bounded(BUFFERS);
-        let (back, recycle) = bounded(BUFFERS);
+        Self::with_capacity(volume, BUFFERS)
+    }
+    fn with_capacity(volume: u8, buffers: usize) -> (Self, Reader) {
+        let (tx, rx) = bounded(buffers);
+        let (back, recycle) = bounded(buffers);
         let state = Arc::new(State {
             owner: std::thread::current(),
             failed: false.into(),
@@ -170,6 +196,7 @@ impl Pipe {
             quiet: false.into(),
             played: 0.into(),
             missing: 0.into(),
+            max_callback_frames: 0.into(),
             underruns: 0.into(),
             priority_denied: 0.into(),
             volume: volume.into(),
@@ -184,7 +211,7 @@ impl Pipe {
             left: None,
             right: None,
         };
-        let spare = (0..BUFFERS)
+        let spare = (0..buffers)
             .map(|_| Vec::with_capacity(2 * BLOCK))
             .collect();
         (
@@ -222,13 +249,23 @@ impl Pipe {
         self.submitted.saturating_sub(self.consumed())
     }
     pub fn underruns(&self) -> u64 {
+        if let Some(count) = self.stream.as_ref().and_then(|s| s.underflow_count()) {
+            // A repeat sample or a failed query must not double-count or
+            // discard an earlier observation from this renderer.
+            self.state
+                .underruns
+                .fetch_max(u64::from(count), Ordering::Relaxed);
+        }
         self.state.underruns.load(Ordering::Relaxed)
     }
     pub fn priority_denied(&self) -> u64 {
         self.state.priority_denied.load(Ordering::Relaxed)
     }
     pub fn missing(&self) -> u64 {
-        self.state.missing.load(Ordering::Relaxed)
+        self.state.missing.load(Ordering::Acquire)
+    }
+    pub fn max_callback_frames(&self) -> usize {
+        self.state.max_callback_frames.load(Ordering::Relaxed)
     }
     pub fn failed(&self) -> bool {
         self.state.failed.load(Ordering::Acquire)
@@ -264,6 +301,80 @@ impl Drop for Pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Deterministic callback bursts. The old phone logs establish the frame
+    // totals, not the scheduling order. No sleeps or hardware are required.
+    fn burst(buffers: usize, request: usize, serviced: usize, consecutive: usize) -> (u64, u64) {
+        let (mut pipe, mut reader) = Pipe::with_capacity(100, buffers);
+        let mut audio = vec![0.; request * 2];
+        let top_up = |pipe: &mut Pipe| {
+            while let Some(mut b) = pipe.reserve() {
+                b.resize(2 * BLOCK, 0.25);
+                pipe.send(b).unwrap();
+            }
+        };
+        top_up(&mut pipe);
+        for _ in 0..serviced {
+            reader.fill(&mut audio, RATE, 2, |v| v);
+            top_up(&mut pipe);
+        }
+        assert_eq!(pipe.missing(), 0);
+        let mut zeros = 0;
+        for _ in 0..consecutive {
+            reader.fill(&mut audio, RATE, 2, |v| v);
+            zeros += audio
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .filter(|&&f| f == [0., 0.])
+                .count();
+        }
+        assert_eq!(pipe.missing(), zeros as u64);
+        assert_eq!(pipe.max_callback_frames(), request);
+        (pipe.consumed(), pipe.missing())
+    }
+
+    #[test]
+    fn harmony_bursts_do_not_exhaust_the_queue() {
+        assert_eq!(burst(4, 4458, 1, 2), (12_000, 1374));
+        assert_eq!(burst(4, 4458, 628, 2), (2_808_000, 540));
+        for serviced in [1, 628] {
+            assert_eq!(burst(OHOS_BUFFERS, BLOCK, serviced, 2).1, 0);
+            assert_eq!(burst(OHOS_BUFFERS, 4458, serviced, 2).1, 0);
+        }
+        assert_eq!(burst(OHOS_BUFFERS, 4800, 0, 3).1, 0);
+        assert!(burst(OHOS_BUFFERS, 4800, 0, 4).1 > 0);
+    }
+
+    #[test]
+    fn renderer_underflows_are_cumulative_and_independent_of_queue_silence() {
+        struct Device(std::cell::Cell<u32>);
+        impl Stream for Device {
+            fn pause(&self) -> Result<()> {
+                Ok(())
+            }
+            fn resume(&self) -> Result<()> {
+                Ok(())
+            }
+            fn underflow_count(&self) -> Option<u32> {
+                let step = self.0.get();
+                self.0.set(step + 1);
+                [Some(2), Some(2), None, Some(3)][step as usize]
+            }
+        }
+        let (mut p, mut r) = Pipe::new(100);
+        p.attach(Box::new(Device(0.into())));
+        for n in [2, 2, 2, 3] {
+            assert_eq!(p.underruns(), n);
+        }
+        assert_eq!(p.missing(), 0);
+        for count in [100, 200, 50] {
+            r.fill(&mut vec![0.; count * 2], RATE, 2, |v| v);
+        }
+        assert_eq!(p.max_callback_frames(), 200);
+        assert_eq!(p.missing(), 350);
+    }
+
     #[test]
     fn submitted_is_not_played_and_pause_does_not_drain() {
         let (mut p, mut r) = Pipe::new(50);

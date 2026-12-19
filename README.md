@@ -85,7 +85,7 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 - **Windows** 已验证桌面启动、真实设备静音输出和切换。支持托盘、系统媒体控制和本机诊断。
 - **Android** 模拟器验证过锁屏、媒体控制、常亮与退出。真机耗电和厂商后台行为待测。
 - **Linux** 在 WSL 下验证过窗口、独立 PulseAudio 输出和 MPRIS 媒体控制。WSLg 转发曾停顿，原生桌面和物理声卡待验证。
-- **HarmonyOS** 主分支提供 [ARM64 原生试听工程](platforms/harmony/README.md)，需在 DevEco Studio 为测试设备签名。尚未验证真机，公开预览版不含 HAP。
+- **HarmonyOS** 在 DevEco Studio 打开 [ARM64 原生试听工程](platforms/harmony/README.md)，为自己的设备签名。已在一台手机上验证同包名、同签名升级和 Minecraft 前台播放。锁屏长听和耗电仍待验证。公开预览版不含 HAP。
 - **其他平台** iOS 和 macOS 暂缓。
 
 [公共接口验收](results/公共接口验收.md) · [开发版诊断](docs/开发版诊断.md) · [预览版使用指南](docs/内部试听.md)

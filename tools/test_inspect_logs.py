@@ -91,6 +91,19 @@ class Diagnostics(unittest.TestCase):
         self.assertNotIn("consumed=960", output)
         self.assertNotEqual(self.run_command(self.log, "--strict-assets")[0], 0)
 
+    def test_shortfall_reports_callback_size_even_before_first_health_sample(self):
+        rows = [("start", 0), ("output_confirmed", {}), ("output_shortfall", {
+            "consumed": 12000, "missing_frames": 1374, "max_callback_frames": 4458,
+        })]
+        self.journal(rows)
+        code, report = self.run_command(self.log, "--live")
+        self.assertEqual(code, 1)
+        self.assertIn("missing_frames=1374 consumed=12000 max_callback_frames=4458", report)
+        self.journal([("start", 0), ("health", {"max_callback_frames": 2400}), ("exit", 0)])
+        code, report = self.run_command(self.log)
+        self.assertEqual(code, 0)
+        self.assertIn("max_callback_frames=2400", report)
+
     def test_live_option_never_masks_damage_or_an_older_unclosed_session(self):
         self.journal([("start", 0), ("phase", "Gap")])
         self.assertEqual(self.run_command(self.log)[0], 1)

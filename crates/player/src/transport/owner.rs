@@ -177,6 +177,7 @@ impl Owner {
             let sample = json!({
                 "pack": d.session.package().release().id, "revision": d.session.package().release().revision,
                 "missing_frames": frames, "consumed": d.frames(), "device_opens": d.opens,
+                "max_callback_frames": d.max_callback_frames(),
                 "active_ms": d.session.elapsed_ms(),
             });
             self.log("output_shortfall", sample);
@@ -186,9 +187,11 @@ impl Owner {
         self.report_shortfall();
         let Some(d) = &self.active else { return };
         let m = d.session.metrics();
+        let underruns = d.underruns();
+        let priority_denied = d.priority_denied();
         self.log(event,json!({"pack":d.session.package().release().id,"revision":d.session.package().release().revision,
-            "active_ms":d.session.elapsed_ms(),"consumed":d.frames(),"missing_frames":d.missed(),"device_warnings":d.underruns()+d.priority_denied(),
-            "device_underruns":d.underruns(),"priority_denied":d.priority_denied(),
+            "active_ms":d.session.elapsed_ms(),"consumed":d.frames(),"missing_frames":d.missed(),"device_warnings":underruns+priority_denied,
+            "device_underruns":underruns,"priority_denied":priority_denied,"max_callback_frames":d.max_callback_frames(),
             "device_opens":d.opens,"device_resumes":d.resumes,"open_us":d.open_time.as_micros(),"resume_us":d.resume_time.as_micros(),
             "silent":m.silent,"rendered":m.rendered,"clipped":m.clipped,"events":m.events,
             "wakes":m.wakeups,"logic_us":m.logic_us,"longest_us":m.logic_max_us,"rejected":m.rejected}));

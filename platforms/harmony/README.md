@@ -1,6 +1,6 @@
 # HarmonyOS 原生试听
 
-用一台 ARM64 鸿蒙手机或平板对比同一段声景的原生播放与安卓兼容环境。工程的最低版本设为 HarmonyOS 6.0（API 20）。仅供本机调试，尚未完成真机验收，公开预览版没有鸿蒙下载项。
+用一台 ARM64 鸿蒙手机或平板对比同一段声景的原生播放与安卓兼容环境。工程的最低版本设为 HarmonyOS 6.0（API 20）。首版已在一台手机上播放两个声景。升级到 0.1.21.2 后已在同一台手机上验证 Minecraft 前台播放。此工程仅供本机调试，公开预览版没有鸿蒙下载项。
 
 已经拿到生成的 DevEco 工程时，直接从[签名与运行](#签名与运行)开始。
 
@@ -20,10 +20,27 @@ python -B tools/harmony_preview.py --project "$HOME/Documents/IGMP-HarmonyOS" --
 
 ## 签名与运行
 
-1. 用 DevEco Studio 打开**生成的目录**。先核对项目来源。连接自己的测试机并在手机上确认 USB 调试。
-2. 打开「文件 → 项目结构 → Project → Signing Configs」，按[华为自动签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)为 `dev.igmp.player` 和这台设备配置调试签名。登录、授权、注册设备由账号所有者完成。签名文件和生成的根目录 `build-profile.json5` 留在本机。
-3. 选择测试机，运行 `entry`。看到「本机声景库」后，先用强音争霸的合成示例对照播放。若需要分轨，在播放页打开「设置 → 从设备导入」，按[本地分轨格式](../../docs/S10使用与验证.md#本地分轨)多选左右声道文件，停止后重新打开声景。只使用有权使用的音频。选择 Minecraft 时先确认使用条件，再按需联网获取音频。
-4. 用相同输出设备测试前台、回到桌面、锁屏、媒体键暂停与恢复、拔耳机和停止播放。遇到卡顿时记下时间和当前声景。在 DevEco 的 HiLog 里按标签 `IGMP` 过滤。暂停或关闭渲染器时，`OHAudio frames` 是累计写入帧数，`underruns` 是当前渲染器的欠载计数。计数为零也不能排除其他环节造成的卡顿。
+1. 核对项目来源，用 DevEco Studio 打开**生成的目录**。通过 USB 或无线调试连接测试机。
+2. 打开「文件 → 项目结构 → 项目 → 签名配置」，按[华为自动签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)为 `dev.igmp.harmony` 和这台设备签名。登录、授权、注册设备由账号所有者完成。签名文件和工程根目录的 `build-profile.json5` 留在本机。
+3. 选中测试机，运行 `entry`。手机上打开「IGMP 原生」，进入「本机声景库」。
+
+如果只生成了未签名包，请检查产品 `default` 的 `signingConfig` 是否指向已生成的签名配置。
+
+### 从旧版升级
+
+- **已安装 `dev.igmp.harmony`** 时，沿用原调试签名和声景库公钥。实测从 0.1.21 升级到 0.1.21.2 后，原有数据仍可用。更换公钥会使用独立的声景库目录。
+- **已安装 `dev.igmp.player`** 时，请保留旧应用及其数据。新版使用独立的包名，不会自动迁移旧应用的设置和缓存。首次打开时重新选择声景，已获授权的本地分轨需要重新导入。
+
+## 对比播放
+
+- **强音争霸** 默认播放合成示例。若有已获授权的[本地分轨](../../docs/S10使用与验证.md#本地分轨)，在「设置 → 从设备导入」多选左右声道文件，停止后重新打开声景。
+- **Minecraft** 首次确认使用条件后按需联网获取游戏音频。
+
+用同一副耳机测试前台、回到桌面、锁屏、媒体键暂停与恢复、拔耳机和停止播放。遇到卡顿时记下时间、声景和前后台状态。
+
+在 DevEco 的 HiLog 里按标签 `IGMP` 过滤。打开音频时比较请求帧数和系统返回值，暂停或关闭时查看累计写入帧数和系统欠载次数。即使系统计数为零，应用也可能因队列暂时用尽而补入静音。两种情况可通过[播放日志](../../docs/开发版诊断.md)区分。
+
+0.1.21.2 向 [OHAudio](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/capi-native-audiostreambuilder-h/) 请求每次读取 2,400 帧，即 48 kHz 下的 50 毫秒。实际回调长度由系统决定。鸿蒙端预留六块混音缓冲，应对连续的大块读取。
 
 ## 组成和验证
 
@@ -34,8 +51,11 @@ python -B tools/harmony_preview.py --project "$HOME/Documents/IGMP-HarmonyOS" --
 在 Windows 上用同一份声景库复测。以下命令要求 Node.js 和 DevEco SDK。SDK 不在默认位置时设置 `DEVECO_SDK_HOME`。测试在内存中模拟音频输出、媒体事件与文件选择，无法测得手机上的扬声器声音和耗电。
 
 ```powershell
+cargo test --locked -p igmp-player --lib harmony_bursts
 node platforms/harmony/check.cjs
 $env:IGMP_TEST_HAP_LIBRARY = "$HOME/Documents/IGMP-HarmonyOS/entry/src/main/resources/rawfile/library"
 $env:IGMP_TEST_HAP_PIN = (Get-Content -Raw ../IGMP-Soundscapes/out/preview/public.hex).Trim()
 cargo test --locked -p igmp-harmony --lib -- --include-ignored
 ```
+
+第一项测试模拟了与首版日志一致的一种读取顺序，重现旧队列的两次缺口，并检查新队列和超出容量的情况。在一台手机上前台播放 Minecraft 时，0.1.21.2 的实际回调峰值为 2,400 帧。约六分钟的前台播放中，播放器经历一次自然间歇并自动恢复，应用缺帧和系统欠载计数均为零。短时结果不能说明长时间锁屏、蓝牙切换或其他设备上的表现。
