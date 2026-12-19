@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://ann5t.github.io/igmp-site/">试听原创示例</a> · <a href="https://ann5t.github.io/igmp-site/#soundtracks">原声指南</a> · <a href="#在源码工作区运行">源码运行</a>
+  <a href="https://ann5t.github.io/igmp-site/#download"><strong>下载预览版</strong></a> · <a href="https://ann5t.github.io/igmp-site/">试听原创示例</a> · <a href="https://ann5t.github.io/igmp-site/#soundtracks">原声指南</a> · <a href="#在源码工作区运行">源码运行</a>
 </p>
 
 <p align="center">
@@ -19,7 +19,13 @@
 
 切出游戏去工作，湖边还在下雨。过了很久，音乐又慢慢响了起来。IGMP（Immersive Game Music Player）想留住的就是这种感觉。
 
-**网页用原创示例展示氛围，非游戏原声。** 图中是播放器原型，目前提供源码，暂无公开安装包。
+**网页试听使用原创示例，安装包不含游戏录音。** 播放器会根据天气或模拟对局实时安排音乐。两套声景随应用提供。
+
+## 下载预览版
+
+[Android APK](https://github.com/Ann5t/IGMP/releases/download/v0.1.21-preview.1/IGMP-0.1.21-Android.apk) · [Windows 安装程序](https://github.com/Ann5t/IGMP/releases/download/v0.1.21-preview.1/IGMP-0.1.21-Windows-x64-Setup.exe) · [Linux DEB](https://github.com/Ann5t/IGMP/releases/download/v0.1.21-preview.1/IGMP-0.1.21-Linux-amd64.deb)
+
+Android 8.0+ 支持 ARM64 和 x86_64。Windows 10+ 需要 x64，安装程序未签名。Linux 需要 x86_64、glibc 2.35+ 和图形桌面。[便携包、校验值、对应源码与版本说明](https://github.com/Ann5t/IGMP/releases/tag/v0.1.21-preview.1)。
 
 ## 第一次听
 
@@ -74,14 +80,14 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 </details>
 
 <details>
-<summary>平台进度与本地验证 · 0.1.20-dev</summary>
+<summary>平台进度与本地验证 · 0.1.21-preview.1</summary>
 
 - **Windows** 已验证桌面启动、真实设备静音输出和切换。支持托盘、系统媒体控制和本机诊断。
 - **Android** 模拟器验证过锁屏、媒体控制、常亮与退出。真机耗电和厂商后台行为待测。
 - **Linux** 在 WSL 下验证过窗口、独立 PulseAudio 输出和 MPRIS 媒体控制。WSLg 转发曾停顿，原生桌面和物理声卡待验证。
 - **其他平台** 鸿蒙预留接口，iOS 和 macOS 暂缓。
 
-[公共接口验收](results/公共接口验收.md) · [开发版诊断](docs/开发版诊断.md) · [内部试听](docs/内部试听.md)
+[公共接口验收](results/公共接口验收.md) · [开发版诊断](docs/开发版诊断.md) · [预览版使用指南](docs/内部试听.md)
 
 </details>
 
@@ -91,7 +97,7 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 
 ## 许可与关联声明
 
-项目自有代码按 [GNU GPL 第 3 版，仅此版本](LICENSE) 授权。第三方依赖、游戏资源和商标各按其适用条款使用。模拟规则是独立实现的近似模型。有关联网实验、素材来源及二进制发行前仍需确认的事项，请阅读[发布检查](docs/发布检查.md)和[资源获取与授权](docs/资源获取与授权.md)。
+项目自有代码按 [GNU GPL 第 3 版，仅此版本](LICENSE) 授权。第三方依赖、游戏资源和商标各按其适用条款使用。模拟规则是独立实现的近似模型。有关联网行为、素材来源和各平台的验证范围，请阅读[发布检查](docs/发布检查.md)和[资源获取与授权](docs/资源获取与授权.md)。
 
 IGMP 是非官方项目，与 Mojang 和 Microsoft 无关联，未获其批准或背书。
 

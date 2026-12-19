@@ -2,7 +2,7 @@ param([switch]$Uninstall,[switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 if (!$Uninstall) {
     $manifest = Get-Content -Raw -LiteralPath "$PSScriptRoot/../Cargo.toml"
-    if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)(?:-dev)?"') {
+    if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)(?:-dev|-preview\.1)?"') {
         throw 'Cannot determine the preview version.'
     }
     $setup = Join-Path $PSScriptRoot "../out/IGMP-$($Matches[1])-Windows-x64-Setup.exe"

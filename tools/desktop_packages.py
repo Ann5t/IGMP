@@ -19,7 +19,7 @@ ROOT = TOOLS.parent
 
 def version():
     raw = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf8"))
-    value = raw["workspace"]["package"]["version"].removesuffix("-dev")
+    value = raw["workspace"]["package"]["version"].removesuffix("-dev").removesuffix("-preview.1")
     if not re.fullmatch(r"\d+\.\d+\.\d+", value):
         raise ValueError("Expected a numeric preview version")
     return value

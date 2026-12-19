@@ -4,9 +4,9 @@
 
 这里保留了原型迭代时的版本记录。文中的 out 文件均为本地生成物，仓库没有预编译安装包。不同阶段的耗时和资源量仅对应当时的构建与设备。
 
-## 0.1.20-dev 共享播放器
+## 0.1.21-preview.1 共享播放器
 
-当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。本机打包把校验公钥写进程序，只收录已验证的声景文件，安装后无需检出源码。发布公钥与公开默认库尚未配置。两边均应使用包含[声景接口第一版](docs/声景接口第一版.md)的配套提交。
+当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。本机打包把校验公钥写进程序，只收录已验证的声景文件，安装后无需检出源码。此次预览版随附独立的本机声景库，未启用目录在线更新。两边均应使用包含[声景接口第一版](docs/声景接口第一版.md)的配套提交。
 
 ### Windows 与 Linux
 
@@ -32,7 +32,7 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 
 ```powershell
 python -B tools/runtime_notices.py windows --soundscapes ../IGMP-Soundscapes --output out/windows-notices.zip
-python -B tools/preview.py --portable out/IGMP-0.1.20-Windows-x64 --notices out/windows-notices.zip --packages
+python -B tools/preview.py --portable out/IGMP-0.1.21-Windows-x64 --notices out/windows-notices.zip --packages
 pwsh -File tools/windows-install.ps1 -CheckOnly
 ```
 
@@ -42,8 +42,8 @@ pwsh -File tools/windows-install.ps1 -CheckOnly
 
 ```sh
 python3 -B tools/runtime_notices.py linux --soundscapes ../IGMP-Soundscapes --output out/linux-notices.zip
-sh tools/desktop-package.sh --portable out/IGMP-0.1.20-Linux-x86_64 --notices out/linux-notices.zip
-dpkg-deb -f out/IGMP-0.1.20-Linux-amd64.deb Depends
+sh tools/desktop-package.sh --portable out/IGMP-0.1.21-Linux-x86_64 --notices out/linux-notices.zip
+dpkg-deb -f out/IGMP-0.1.21-Linux-amd64.deb Depends
 ```
 
 **Android** 配好下文的 SDK、NDK 和 JDK 后运行。产物 `out/igmp-listening-preview.apk` 使用本地调试签名，包名 `dev.igmp.listening`。包含 arm64-v8a 和 x86_64。升级保留数据需要相同签名。
@@ -51,6 +51,26 @@ dpkg-deb -f out/IGMP-0.1.20-Linux-amd64.deb Depends
 ```powershell
 python -B tools/runtime_notices.py android --soundscapes ../IGMP-Soundscapes --output out/android-notices.zip
 pwsh -File tools/android-preview.ps1 -Bundled -Notices out/android-notices.zip
+```
+
+### 公开预览版
+
+源码包包括同一版本的两个仓库和 `cargo/` 中未修改的依赖源码归档。解压后进入 `IGMP/`，从上面的声景库构建指令开始。Cargo 默认按锁文件取依赖，构建工具及平台 SDK 仍需单独安装。自编译时会生成自己的声景校验密钥。
+
+Android 发布构建使用 `dev.igmp.player`，关闭调试并同时打包两种 ABI。先按上节生成通知，再执行下列命令。最后两步使用自己的发行密钥，示例假定已设置 `IGMP_KEYSTORE` 并将 Android Build Tools 35.0.0 加入 PATH。签名口令由工具提示输入。私钥和口令不要放进仓库或安装包。
+
+```powershell
+pwsh -File tools/android-preview.ps1 -Bundled -Release -Notices out/android-notices.zip
+apksigner sign --ks "$env:IGMP_KEYSTORE" --out out/IGMP-0.1.21-Android.apk out/IGMP-0.1.21-Android-unsigned.apk
+apksigner verify --verbose --print-certs out/IGMP-0.1.21-Android.apk
+```
+
+发布前检查最终文件中的开发机路径，必要时用 Rust 的 `--remap-path-prefix` 重新编译。安卓脚本会在发行构建中映射用户和项目路径。Android Skia 的上游、声明和许可证见 [NATIVE-NOTICES.txt](platforms/mobile/NATIVE-NOTICES.txt)。预览版使用 Rust 1.100.1、Slint 1.19.1 及 rust-skia 0.157.0 的 Android 预编译库。
+
+在两份干净的 Git 工作树中核对版本，以实际 Cargo 缓存目录替换占位路径。下面的工具只打包 Git 提交内的两个源码树和与锁文件摘要一致的依赖归档，不会读取游戏音频或签名密钥。
+
+```sh
+python -B tools/release_sources.py --soundscapes ../IGMP-Soundscapes --cache /path/to/cargo/registry/cache/index.crates.io-1949cf8c6b5b557f --output out/IGMP-0.1.21-Source.zip
 ```
 
 **可选的联网复测**。默认使用「本机声景库」。有可信的 HTTPS 测试目录时，桌面打包参数可增加 `--updates-url HTTPS_BASE`，Android 增加 `-UpdatesUrl HTTPS_BASE`。地址末尾不带斜杠。服务器提供 `catalog.json` 与 `blobs/<sha256>`，目录签名要匹配构建时固定的公钥。更新前保留仍有效的旧修订。公开仓库的源码页不能充当这个地址。签名密钥留在签名端。游戏音频按各包声明的来源另行准备。

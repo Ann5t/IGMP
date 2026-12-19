@@ -3,7 +3,8 @@ param(
     [switch]$Lab,
     [switch]$X86Only,
     [switch]$Bundled,
-    [int]$Code = 20,
+    [switch]$Release,
+    [int]$Code = 21,
     [string]$UpdatesUrl = '',
     [string]$Notices = ''
 )
@@ -11,6 +12,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($Release -and (!$Bundled -or $Lab -or $X86Only -or !$Notices)) {
+    throw 'A release needs -Bundled, both ABIs and -Notices. Lab mode is private.'
+}
 if (!$Catalog) { $Catalog = Join-Path $root '../IGMP-Soundscapes/out/preview' }
 $key = (Get-Content -Raw -LiteralPath (Join-Path $Catalog 'public.hex')).Trim()
 if ($key -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid preview key' }
@@ -42,6 +46,15 @@ $env:ANDROID_NDK_ROOT = $env:ANDROID_NDK_HOME
 $flavor = if ($Lab) {'lab'} else {'preview'}
 if ($Bundled) { $flavor = "listening-$flavor" }
 $apk = "out/igmp-$flavor.apk"
+$version = "0.1.$Code-$flavor"
+if ($Release) {
+    $manifest = Get-Content -LiteralPath "$root/Cargo.toml" -Raw
+    if ($manifest -notmatch '(?m)^version\s*=\s*"(0\.1\.(\d+)-preview\.1)"' -or [int]$Matches[2] -ne $Code) {
+        throw 'Use the preview version code from Cargo.toml.'
+    }
+    $version = $Matches[1]
+    $apk = "out/IGMP-0.1.$Code-Android-unsigned.apk"
+}
 $Catalog = (Resolve-Path -LiteralPath $Catalog).Path
 if ($Notices) {
     if (!$Bundled) { throw 'Notices require a bundled preview.' }
@@ -62,14 +75,17 @@ try {
         $assets = New-Item -ItemType Directory -Path "$dir/assets"
         cargo run --locked -p igmp-player --example bundle -- $Catalog "$assets/library"
         Copy-Item -LiteralPath "$root/LICENSE" -Destination "$assets/LICENSE"
+        Copy-Item -LiteralPath "$root/$src/NATIVE-NOTICES.txt" -Destination "$assets/NATIVE-NOTICES.txt"
         if ($Notices) {
             Copy-Item -LiteralPath $Notices -Destination "$assets/THIRD-PARTY.zip"
         }
         $id = if ($Lab) { 'dev.igmp.listening.lab' } else { 'dev.igmp.listening' }
+        if ($Release) { $id = 'dev.igmp.player' }
         $extra = @('--rename-manifest-package', $id)
     }
+    if (!$Release) { $extra += '--debug-mode' }
     aapt2 compile --dir "$src/res" -o "$dir/ui.zip"
-    aapt2 link -I $jar --java "$dir/generated" --custom-package dev.igmp.preview --manifest "$src/AndroidManifest.xml" --version-code $Code --version-name "0.1.$Code-$flavor" @extra -o "$dir/base.apk" "$dir/ui.zip"
+    aapt2 link -I $jar --java "$dir/generated" --custom-package dev.igmp.preview --manifest "$src/AndroidManifest.xml" --version-code $Code --version-name $version @extra -o "$dir/base.apk" "$dir/ui.zip"
     $files = (Get-ChildItem "$src/java", "$dir/generated" -Recurse -Filter '*.java').FullName
     javac -Xlint:deprecation --release 17 -encoding UTF-8 -classpath $jar -d "$dir/classes" $files
     jar cf "$dir/classes.jar" -C "$dir/classes" .
@@ -81,7 +97,13 @@ try {
         $name = $t.Replace('-', '_')
         $upper = $name.ToUpperInvariant()
         [Environment]::SetEnvironmentVariable("CARGO_TARGET_${upper}_LINKER","$llvm/clang.exe")
-        [Environment]::SetEnvironmentVariable("CARGO_TARGET_${upper}_RUSTFLAGS","-C link-arg=--target=${t}26 -C link-arg=-Wl,-z,max-page-size=16384")
+        $flags = @('-C', "link-arg=--target=${t}26", '-C', 'link-arg=-Wl,-z,max-page-size=16384')
+        if ($Release) {
+            $flags += @("--remap-path-prefix=$env:USERPROFILE=/build", "--remap-path-prefix=$($env:USERPROFILE.Replace('\','/'))=/build", "--remap-path-prefix=$root=/src")
+            $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+        } else {
+            [Environment]::SetEnvironmentVariable("CARGO_TARGET_${upper}_RUSTFLAGS", ($flags -join ' '))
+        }
         [Environment]::SetEnvironmentVariable("CC_$name","$llvm/${t}26-clang.cmd")
         [Environment]::SetEnvironmentVariable("CXX_$name","$llvm/${t}26-clang++.cmd")
         [Environment]::SetEnvironmentVariable("AR_$name","$llvm/llvm-ar.exe")
@@ -106,6 +128,16 @@ try {
         }
         zipalign -P 16 -f 4 base.apk aligned.apk
     } finally { Pop-Location }
+    if ($Release) {
+        $info = aapt2 dump badging "$dir/aligned.apk"
+        if ($info -match 'application-debuggable' -or !($info -match "^package: name='dev\.igmp\.player' ")) {
+            throw 'Unexpected release application ID or debug flag.'
+        }
+        zipalign -P 16 -c 4 "$dir/aligned.apk"
+        Copy-Item -LiteralPath "$dir/aligned.apk" -Destination $apk
+        Write-Host "Unsigned release ready for separate signing: $apk"
+        return
+    }
     $keys = Join-Path $env:LOCALAPPDATA 'IGMP/dev'
     New-Item -ItemType Directory -Path $keys -Force | Out-Null
     $store = Join-Path $keys 'preview-debug.jks'
