@@ -21,7 +21,9 @@ function load(name, kits) {
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const ctx = { abilityInfo: { bundleName: 'dev.igmp.player', name: 'EntryAbility' }, filesDir: '/sandbox' };
+const { app } = JSON.parse(fs.readFileSync(path.join(__dirname, 'project/AppScope/app.json5'), 'utf8'));
+assert.equal(app.bundleName, 'dev.igmp.harmony');
+const ctx = { abilityInfo: { bundleName: app.bundleName, name: 'EntryAbility' }, filesDir: '/sandbox' };
 
 async function media() {
   const calls = [], warnings = [], controls = {}, keys = [];

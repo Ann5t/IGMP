@@ -7,6 +7,13 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+// Rust's aarch64-unknown-linux-ohos reports "linux" as the operating system.
+const PLATFORM: &str = if cfg!(target_env = "ohos") {
+    "harmonyos"
+} else {
+    std::env::consts::OS
+};
+
 pub struct Journal {
     file: File,
     id: String,
@@ -87,7 +94,7 @@ impl Journal {
     pub fn record(&mut self, event: &'static str, value: serde_json::Value) -> io::Result<()> {
         self.seq += 1;
         let line = json!({
-            "schema":1,"build":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,
+            "schema":1,"build":env!("CARGO_PKG_VERSION"),"platform":PLATFORM,
             "install":self.install,"session":self.id,"seq":self.seq,"utc_ms":stamp(),
             "elapsed_ms":self.ms(),"event":event,"value":value
         });
@@ -122,6 +129,10 @@ mod tests {
                 .collect();
             let journals: Vec<_> = jobs.into_iter().map(|j| j.join().unwrap()).collect();
             assert!(journals.iter().all(|j| j.install == journals[0].install));
+            let first = fs::read(root.join(format!("{}.jsonl", journals[0].id))).unwrap();
+            let event: serde_json::Value = serde_json::from_slice(&first).unwrap();
+            assert_eq!(event["platform"], PLATFORM);
+            assert_eq!(event["platform"] == "harmonyos", cfg!(target_env = "ohos"));
             assert_eq!(
                 journals
                     .iter()
