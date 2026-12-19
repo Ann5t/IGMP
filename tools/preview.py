@@ -13,8 +13,21 @@ import re
 import shutil
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def valid_updates_url(base):
+    try:
+        url = urlsplit(base)
+        return (base.startswith("https://") and not base.endswith("/") and bool(url.hostname)
+                and url.port != 0 and not url.netloc.endswith(":")
+                and url.username is None and base.isascii()
+                and not any(c in "#?\\%" or c.isspace() or not c.isprintable() for c in base)
+                and not {".", ".."}.intersection(url.path.split("/")))
+    except ValueError:
+        return False
 
 
 def windows_icon(executable):
@@ -52,7 +65,7 @@ def windows_icon(executable):
         raise c.WinError(c.get_last_error())
 
 
-def portable(catalog, executable, destination, env):
+def portable(catalog, executable, destination, env, notices=None):
     """Only stage signed, supported dependencies. Never copy a whole checkout."""
     if destination.exists():
         raise FileExistsError(f"Choose a new output directory: {destination}")
@@ -72,6 +85,8 @@ def portable(catalog, executable, destination, env):
             shutil.copyfile(ROOT / "crates/client/art/igmp.png", stage / "igmp.png")
         shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
         shutil.copyfile(ROOT / "docs/内部试听.md", stage / "README.md")
+        if notices:
+            shutil.copyfile(notices, stage / "THIRD-PARTY.zip")
         stage.rename(destination)
     print(f"Portable listening preview: {destination / name}")
 
@@ -84,9 +99,23 @@ def main():
                         help="Optional read-only roots for existing object caches")
     parser.add_argument("--portable", type=Path, metavar="NEW_DIRECTORY",
                         help="Stage a relocatable copy with a verified catalog")
+    parser.add_argument("--updates-url", metavar="HTTPS_BASE",
+                        help="Also check a signed channel with the same key as the included library")
+    parser.add_argument("--notices", type=Path, help="Target notices from runtime_notices.py")
+    parser.add_argument("--packages", action="store_true",
+                        help="Also build a local installer and archive for this platform")
     args = parser.parse_args()
+    if args.packages and not (args.portable and args.notices):
+        parser.error("--packages requires --portable and --notices")
+    if args.notices and not (args.portable and args.notices.is_file()):
+        parser.error("--notices requires --portable and an existing archive")
     if args.portable and args.objects:
         parser.error("Pass --objects to the relocated executable at run time")
+    if args.updates_url is not None and (not args.portable or not valid_updates_url(args.updates_url)):
+        parser.error("--updates-url requires --portable and a plain HTTPS base without a trailing slash")
+    if args.notices:
+        from runtime_notices import check
+        check(args.notices, "windows" if os.name == "nt" else "linux")
     library = args.catalog.resolve(strict=True)
     key = (library / "public.hex").read_text(encoding="ascii").strip()
     if not re.fullmatch("[0-9a-f]{64}", key) or not (library / "library/catalog.json").is_file():
@@ -95,6 +124,8 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith("IGMP_")}
     if args.portable:
         env["IGMP_PORTABLE_KEY"] = key
+        if args.updates_url:
+            env["IGMP_BUNDLE_UPDATES_URL"] = args.updates_url
     else:
         env.update(IGMP_PREVIEW_LIBRARY=str(library), IGMP_PREVIEW_KEY=key,
                    IGMP_PREVIEW_OBJECTS=os.pathsep.join(paths))
@@ -110,7 +141,11 @@ def main():
     target = Path(json.loads(metadata)["target_directory"])
     binary = target / "release" / ("igmp" + ext)
     if args.portable:
-        portable(library, binary, args.portable.absolute(), env)
+        stage = args.portable.absolute()
+        portable(library, binary, stage, env, args.notices)
+        if args.packages:
+            from desktop_packages import package
+            package(stage)
         return
     shutil.copy2(binary, dest)
     print(f"Private listening preview: {dest}")

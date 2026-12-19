@@ -4,9 +4,9 @@
 
 这里保留了原型迭代时的版本记录。文中的 out 文件均为本地生成物，仓库没有预编译安装包。不同阶段的耗时和资源量仅对应当时的构建与设备。
 
-## 0.1.17-dev 共享播放器
+## 0.1.20-dev 共享播放器
 
-当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 调试宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。桌面试听需要信任并配对一个本地声景目录，发布公钥与公开默认库尚未配置。配套开发库使用全新的本地测试密钥。两边均应使用包含[声景接口第一版](docs/声景接口第一版.md)的配套提交。
+当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。本机打包把校验公钥写进程序，只收录已验证的声景文件，安装后无需检出源码。发布公钥与公开默认库尚未配置。两边均应使用包含[声景接口第一版](docs/声景接口第一版.md)的配套提交。
 
 ### Windows 与 Linux
 
@@ -23,6 +23,37 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 - `python -B tools/preview.py` 生成 `out/IGMP-preview.exe` 或 `out/IGMP-preview`，可以加 `--objects DIR`。程序记住本机配套目录和验证公钥。直接打开即可，不要移动配套目录。双击运行允许在用户确认相应声景的说明后联网。目录或公钥改变需重新构建。这个程序包含本机路径，不能用作发行包。
 - Windows 正常启动默认支持托盘。指定 `--data` 或 `--muted` 关闭托盘，退出时只影响测试进程。Linux 暂无托盘。按需打开「设置」更改声景选项、音量或启动时播放。调试时在新目录验证首次说明，不要直接重写用户的设置。
 - `IGMP_LIBRARY_KEY` 和 `IGMP_LIBRARY_URL` 是将来网络构建的编译期选项。网络版不能从同一个远端自取公钥作为可信依据。仅编译源码且未配公钥时，运行须传 `--library`。
+
+### 本机打包
+
+先按上一节生成 `../IGMP-Soundscapes/out/preview`。下列命令都在 IGMP 根目录运行。使用 Python 3.11 或更新版本，准备好目标所需的 Cargo 依赖。先执行 `python -B tools/license_review.py --fetch-notices`，按[发布检查](docs/发布检查.md)审阅 `out/dependency-review.csv` 和 `out/license-review.zip`。该步骤需要联网。已有匹配两仓锁文件的审阅结果时可复用。每个平台只需执行对应一组命令。便携目录必须尚不存在。
+
+**Windows x64** 需要 MSVC 和 Inno Setup 6。安装程序使用当前用户的程序目录。退出托盘后可再次运行安装程序升级。在 Windows 设置的「应用」中卸载。
+
+```powershell
+python -B tools/runtime_notices.py windows --soundscapes ../IGMP-Soundscapes --output out/windows-notices.zip
+python -B tools/preview.py --portable out/IGMP-0.1.20-Windows-x64 --notices out/windows-notices.zip --packages
+pwsh -File tools/windows-install.ps1 -CheckOnly
+```
+
+最后一条命令输出安装程序摘要，不会安装。去掉 `-CheckOnly` 可打开安装向导。`-Uninstall` 仅用于清理旧脚本管理的原型。
+
+**Linux x86-64** 还需要 binutils 和 dpkg。请用计划支持的最老系统或相应的构建环境编译，打包工具会根据可执行文件实际引用的 glibc 符号填写依赖。新系统直接编译的结果可能有更高要求。本机兼容性测试使用 Ubuntu 22.04 的 glibc、ALSA 和 Fontconfig 链接库。
+
+```sh
+python3 -B tools/runtime_notices.py linux --soundscapes ../IGMP-Soundscapes --output out/linux-notices.zip
+sh tools/desktop-package.sh --portable out/IGMP-0.1.20-Linux-x86_64 --notices out/linux-notices.zip
+dpkg-deb -f out/IGMP-0.1.20-Linux-amd64.deb Depends
+```
+
+**Android** 配好下文的 SDK、NDK 和 JDK 后运行。产物 `out/igmp-listening-preview.apk` 使用本地调试签名，包名 `dev.igmp.listening`。包含 arm64-v8a 和 x86_64。升级保留数据需要相同签名。
+
+```powershell
+python -B tools/runtime_notices.py android --soundscapes ../IGMP-Soundscapes --output out/android-notices.zip
+pwsh -File tools/android-preview.ps1 -Bundled -Notices out/android-notices.zip
+```
+
+**可选的联网复测**。默认使用「本机声景库」。有可信的 HTTPS 测试目录时，桌面打包参数可增加 `--updates-url HTTPS_BASE`，Android 增加 `-UpdatesUrl HTTPS_BASE`。地址末尾不带斜杠。服务器提供 `catalog.json` 与 `blobs/<sha256>`，目录签名要匹配构建时固定的公钥。更新前保留仍有效的旧修订。公开仓库的源码页不能充当这个地址。签名密钥留在签名端。游戏音频按各包声明的来源另行准备。
 
 ### 在 WSL 中复测 Linux
 
@@ -83,8 +114,8 @@ adb -s $serial shell am start -W -n dev.igmp.preview/.Main
 ## 0.1.16 使用提示
 
 - Windows 播放或暂停时关闭窗口默认保留托盘。左击图标或再次启动可恢复，右键可切歌和退出。在「关于」中可以改为直接退出，也可以设置打开时自动播放。未开始播放时关闭即退出。
-- Windows 可直接运行 out/igmp.exe，也可以在构建后运行 tools/windows-install.ps1 创建当前用户的开始菜单快捷方式。重复执行升级，加 -Uninstall 卸载并保留数据。安装脚本仅做了检查模式验证。
-- Android 安装 out/igmp-debug.apk。Linux x86_64 实验包解压后运行 ./igmp，需要图形桌面、系统字体、Fontconfig、ALSA 和音频设备。Linux 及 macOS 本地构建使用 sh tools/desktop-package.sh。macOS 仅提供本地构建脚本，未签发或实机验证。
+- 早期 Windows 原型使用 out/igmp.exe，Android 使用 out/igmp-debug.apk。现行安装办法见[本机打包](#本机打包)。
+- Linux x86_64 实验包解压后运行 ./igmp，需要图形桌面、系统字体、Fontconfig、ALSA 和音频设备。macOS 仅保留本地构建脚本，未签发或实机验证。
 - 「设置」可修改间隔和版本。资源失败时点击底部提示重试。只有开启实验性联网功能的构建才会检查游戏正式版更新。
 - 详见[阶段验证记录](results/阶段验收16.md)。
 

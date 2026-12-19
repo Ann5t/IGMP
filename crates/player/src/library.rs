@@ -52,7 +52,7 @@ pub struct Profile {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// An already installed revision, otherwise latest compatible.
+    /// Prefer an installed or included version, then the latest compatible.
     Play,
     Update,
     Rollback,
@@ -210,7 +210,11 @@ impl Store {
             }
             (saved, release)
         } else {
-            let r = index.catalog.latest(id).ok_or(Error::Incompatible)?;
+            let r = (mode == Target::Play)
+                .then(|| self.included(index, id))
+                .flatten()
+                .or_else(|| index.catalog.latest(id))
+                .ok_or(Error::Incompatible)?;
             if prior.is_some_and(|p| p.revision >= r.revision) {
                 return Err(Error::Incompatible);
             }

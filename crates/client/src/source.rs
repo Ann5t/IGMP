@@ -52,7 +52,8 @@ pub fn configure(
     {
         objects.extend(std::env::split_paths(paths).filter(|p| p.is_absolute()));
     }
-    configured(data, address, &key, offline, objects)
+    let portable = paired.is_none() && option_env!("IGMP_PORTABLE_KEY").is_some();
+    configured(data, address, &key, offline, objects, portable)
 }
 
 pub fn bundled(
@@ -61,7 +62,14 @@ pub fn bundled(
     pin: &str,
     offline: bool,
 ) -> Result<Store> {
-    configured(data, Address::Bundled(files), pin, offline, Vec::new())
+    configured(
+        data,
+        Address::Bundled(files),
+        pin,
+        offline,
+        Vec::new(),
+        true,
+    )
 }
 
 fn configured(
@@ -70,8 +78,12 @@ fn configured(
     pin: &str,
     offline: bool,
     objects: Vec<PathBuf>,
+    packaged: bool,
 ) -> Result<Store> {
     let mut config = Config::new(data.into(), address, pin)?;
+    if packaged {
+        config.updates = option_env!("IGMP_BUNDLE_UPDATES_URL").map(String::from);
+    }
     config.offline = offline;
     config.object_roots = objects;
     config.origins = include_str!("../origins.txt")

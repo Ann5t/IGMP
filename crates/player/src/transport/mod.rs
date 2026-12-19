@@ -55,6 +55,7 @@ pub struct Entry {
     pub revision: u32,
     pub bytes: u64,
     pub installed: bool,
+    pub included: bool,
     pub update: bool,
     pub supported: bool,
     pub rollback: bool,
@@ -138,7 +139,10 @@ pub struct Snapshot {
     pub refreshing: bool,
     pub progress: Progress,
     pub problem: Option<Problem>,
+    /// A rejected refresh never replaces playback status while a verified index remains usable.
+    pub library_problem: Option<Problem>,
     pub cached: bool,
+    pub local_library: bool,
     pub volume: u8,
     pub effects: u8,
     pub zh: bool,

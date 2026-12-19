@@ -28,7 +28,8 @@ def check(name, data, names):
         "private", "diagnostics", "objects"
     }.intersection(path.parts):
         raise ValueError("private directory")
-    if name not in {".gitignore", ".gitattributes", "LICENSE", "NOTICE"} and ext not in ALLOWED:
+    if name not in {".gitignore", ".gitattributes", "LICENSE", "NOTICE",
+                    "tools/windows-preview.iss"} and ext not in ALLOWED:
         raise ValueError("unreviewed extension")
     if ext in {"png", "ttf"}:
         magic = b"\x89PNG\r\n\x1a\n" if ext == "png" else b"\x00\x01\x00\x00"

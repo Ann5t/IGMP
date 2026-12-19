@@ -126,6 +126,8 @@ slint::slint! {
         in property<bool> gap;
         in property<bool> offline;
         in property<bool> cached;
+        in property<string> library-problem;
+        in property<bool> local-library;
         in property<bool> has-last;
         in property<bool> refreshing;
         in property<int> mix;
@@ -323,7 +325,7 @@ slint::slint! {
                     if !root.compact-dialog:HorizontalLayout {
                         height:50px;spacing:8px;
                         Text{
-                            text:root.page==1 ? (root.zh?"声景库":"Soundscapes") :
+                            text:root.page==1 ? (root.local-library?(root.zh?"本机声景库":"Local library"):(root.zh?"声景库":"Soundscapes")) :
                                 root.page==2 ? (root.zh?"设置":"Settings") :
                                 root.page==3 ? (root.zh?"音量":"Volume") :
                                 root.page==5 ? (root.zh?"使用说明":"Before you play") :
@@ -373,7 +375,10 @@ slint::slint! {
                                     text:root.refreshing?(root.zh?"正在读取声景库…":"Loading soundscapes…"):(root.zh?"暂时没有可用的声景。":"No soundscapes available.");
                                     color:#ccddce;wrap:word-wrap;font-size:15px;
                                 }
-                                if root.cached:Text{text:root.zh?"正在使用上次保存的目录。":"Showing the saved catalog.";wrap:word-wrap;color:#eac78f;font-size:14px;}
+                                if root.cached && !root.refreshing && root.problem=="":Text{
+                                    text:root.library-problem!="" ? root.library-problem : (root.zh?"正在使用本机保存的目录。":"Showing the saved catalog.");
+                                    wrap:word-wrap;color:#eac78f;font-size:14px;
+                                }
                                 for p[i] in root.packs:VerticalLayout {
                                     spacing:8px;
                                     Rectangle{height:1px;background:#48615d;}

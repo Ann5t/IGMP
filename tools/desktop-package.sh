@@ -2,13 +2,14 @@
 # Local, unsigned desktop bundles. Never copy the user profile into a package.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --locked --release -p igmp
 mkdir -p out
 case "$(uname -s)" in
 Linux)
-  tar -czf "out/igmp-linux-$(uname -m).tar.gz" -C target/release igmp
+  # Use the same signed snapshot and checks as the Windows installer.
+  exec python3 -B tools/preview.py --packages "$@"
   ;;
 Darwin)
+  cargo build --locked --release -p igmp
   bundle="out/IGMP.app/Contents"
   mkdir -p "$bundle/MacOS"
   install -m 755 target/release/igmp "$bundle/MacOS/igmp"

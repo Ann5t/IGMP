@@ -196,6 +196,14 @@ def main():
         if not path.is_file():
             parser.error(f"journal not found: {path}")
         events, errors = inspect(path)
+        fallbacks = [e.get("value") for e in events if e["event"] == "library_fallback"]
+        if fallbacks:
+            last = fallbacks[-1]
+            kind = last.get("kind") if isinstance(last, dict) else None
+            if kind not in ("Network", "Integrity", "Missing", "Incompatible", "Changed",
+                            "Device", "Storage", "Program"):
+                kind = "Unknown"
+            print(f"{path.name} using saved catalog after refresh x{len(fallbacks)} (last: {kind})")
         live = args.live and path == files[-1] and OPEN in errors
         if live:
             errors.remove(OPEN)

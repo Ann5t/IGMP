@@ -284,8 +284,8 @@ fn message(problem: Problem, zh: bool, cached: bool) -> &'static str {
     use Problem::*;
     let (en, cn) = match problem {
         Network if cached => (
-            "Offline. Saved soundscapes are available.",
-            "网络未连接，可用已缓存的声景。",
+            "Refresh failed. You can still play local soundscapes.",
+            "刷新失败，本机已有的声景仍可播放。",
         ),
         Network => (
             "Cannot reach the library. Check your connection.",
@@ -348,13 +348,19 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
     }
     v.set_accepted(s.current.is_some());
     v.set_cached(s.cached);
+    v.set_library_problem(
+        s.library_problem
+            .map_or("", |p| message(p, zh, true))
+            .into(),
+    );
+    v.set_local_library(s.local_library);
     v.set_keep_open(s.keep_open);
     v.set_auto_open(s.auto_open);
     v.set_has_last(s.last.is_some());
     v.set_refreshing(s.refreshing);
     v.set_mix(s.volume.into());
     v.set_ambient(s.effects.into());
-    v.set_problem(s.problem.map_or("", |p| message(p, zh, s.cached)).into());
+    v.set_problem(s.problem.map_or("", |p| message(p, zh, false)).into());
     let pending = s
         .loading
         .as_deref()
@@ -398,8 +404,10 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
                 tr("Update available", "有可用更新").to_string()
             } else if row.installed {
                 tr("Installed", "已安装").to_string()
+            } else if row.included {
+                tr("Included · ready to try", "已随应用提供，可直接试听").to_string()
             } else {
-                format!("{} {size:.1} MiB", tr("Default", "默认约"))
+                format!("{} {size:.1} MiB", tr("Soundscape", "声景包约"))
             };
             PackRow {
                 name: name.into(),

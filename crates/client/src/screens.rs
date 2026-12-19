@@ -3,11 +3,11 @@ use super::binding::apply;
 use super::view::Player;
 use igmp_player::{
     catalog::{Glyph, Notice, OptionSpec, OptionValue},
-    transport::{Consent, Entry, Phase, Playing, Progress, Snapshot},
+    transport::{Consent, Entry, Phase, Playing, Problem, Progress, Snapshot},
 };
 use igmp_protocol::{Display, Settings, Text};
 use slint::{
-    ComponentHandle,
+    ComponentHandle, Model,
     platform::{
         Platform, PointerEventButton, WindowAdapter, WindowEvent,
         software_renderer::MinimalSoftwareWindow,
@@ -81,6 +81,7 @@ fn four_layouts_use_the_same_touch_targets() {
                 revision: r.revision,
                 bytes: r.download_bytes,
                 installed: false,
+                included: true,
                 update: false,
                 supported: true,
                 rollback: false,
@@ -115,6 +116,7 @@ fn four_layouts_use_the_same_touch_targets() {
                 revision: 1,
                 bytes: 1_500_000,
                 installed: false,
+                included: true,
                 update: false,
                 supported: true,
                 rollback: false,
@@ -150,8 +152,20 @@ fn four_layouts_use_the_same_touch_targets() {
         let middle = (width as f32 + left - right) / 2.;
         v.set_bottom_safe(if small { 42. } else { 0. });
         v.set_panel(1);
+        base.local_library = true;
         apply(&v, None, &base);
         capture(&window, "library", width, height);
+        let mut saved = base.clone();
+        saved.local_library = false;
+        saved.cached = true;
+        saved.library_problem = Some(Problem::Network);
+        saved.items[0].update = true;
+        apply(&v, Some(&base), &saved);
+        assert!(v.get_problem().is_empty() && !v.get_library_problem().is_empty());
+        assert!(v.get_packs().row_data(0).unwrap().upgrade);
+        capture(&window, "saved", width, height);
+        apply(&v, Some(&saved), &base);
+        assert!(v.get_library_problem().is_empty());
         apply(&v, Some(&base), &terms);
         capture(&window, "terms", width, height);
         let count = confirmations.get();

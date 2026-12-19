@@ -25,6 +25,11 @@ pub struct Host {
 }
 impl Host {
     pub fn new(store: &Store) -> Self {
+        let host = Self::start(store);
+        host.until(|s| !s.refreshing && !s.items.is_empty());
+        host
+    }
+    pub fn start(store: &Store) -> Self {
         let (tx, outputs) = unbounded();
         let open: OpenDevice = Box::new(move |r| {
             tx.send(r).unwrap();
@@ -35,13 +40,11 @@ impl Host {
             let _ = events.send(s);
         })
         .unwrap();
-        let host = Self {
+        Self {
             controller,
             snapshots,
             outputs,
-        };
-        host.until(|s| !s.refreshing && !s.items.is_empty());
-        host
+        }
     }
     #[track_caller]
     pub fn until(&self, check: impl Fn(&Snapshot) -> bool) -> Snapshot {

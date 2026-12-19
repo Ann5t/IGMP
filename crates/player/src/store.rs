@@ -11,7 +11,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, SystemTime},
@@ -71,6 +71,9 @@ pub enum Address {
 pub struct Config {
     pub data: PathBuf,
     pub address: Address,
+    /// Optional HTTPS channel paired with a desktop directory or APK.
+    /// Both catalogs must validate against the same pinned key.
+    pub updates: Option<String>,
     pub key: [u8; 32],
     pub offline: bool,
     /// Roots with the standard <prefix>/<digest> object layout. Read only.
@@ -82,6 +85,7 @@ impl Config {
         Ok(Self {
             data,
             address,
+            updates: None,
             key: unhex(key.trim())?,
             offline: false,
             object_roots: vec![],
@@ -97,6 +101,7 @@ struct Inner {
     root: PathBuf,
     http: ureq::Agent,
     verified: Mutex<BTreeMap<PathBuf, (SystemTime, u64, String)>>,
+    included: OnceLock<Index>,
     refresh: Mutex<()>,
     active: download::Transfers,
     transfers: AtomicU64,
@@ -232,6 +237,23 @@ fn copy_checked(
         crate::catalog::hex(sha256.finish().as_ref()) == digest
     })
 }
+fn validate_base(base: &str) -> Result<()> {
+    let invalid = Error::Invalid("library address");
+    let Ok(uri) = base.parse::<ureq::http::Uri>() else {
+        return Err(invalid);
+    };
+    if !base.starts_with("https://")
+        || base.ends_with('/')
+        || base.contains(['#', '?', '\\'])
+        || uri.host().is_none_or(str::is_empty)
+        || uri.authority().is_none_or(|a| a.as_str().contains('@'))
+        || uri.path().split('/').any(|p| matches!(p, "." | ".."))
+    {
+        return Err(invalid);
+    }
+    Ok(())
+}
+
 fn valid_origin(url: &str) -> bool {
     url.strip_prefix("https://").is_some_and(|host| {
         !host.is_empty()
@@ -248,10 +270,14 @@ impl Store {
         if config.origins.iter().any(|v| !valid_origin(v)) {
             return Err(Error::Invalid("origin"));
         }
-        if let Address::Https(base) = &config.address
-            && (!base.starts_with("https://") || base.ends_with('/'))
-        {
-            return Err(Error::Invalid("library address"));
+        if let Address::Https(base) = &config.address {
+            if config.updates.is_some() {
+                return Err(Error::Invalid("multiple update channels"));
+            }
+            validate_base(base)?;
+        }
+        if let Some(base) = &config.updates {
+            validate_base(base)?;
         }
         let root = config.data.join("libraries").join(hash(&config.key));
         fs::create_dir_all(&root)?;
@@ -273,6 +299,7 @@ impl Store {
             root,
             http,
             verified: Mutex::default(),
+            included: OnceLock::new(),
             refresh: Mutex::new(()),
             active: download::Transfers::default(),
             transfers: 0.into(),
@@ -305,28 +332,40 @@ impl Store {
         }
         Ok(response.into_body())
     }
-    fn library_bytes(&self, relative: &str, limit: usize, cancel: &Cancel) -> Result<Vec<u8>> {
+    fn library_bytes(&self, remote: Option<&str>, cancel: &Cancel) -> Result<Vec<u8>> {
         cancel.check()?;
         self.0.transfers.fetch_add(1, Ordering::Relaxed);
-        let data = match &self.config().address {
-            Address::Local(root) => {
-                read_limited(fs::File::open(root.join(relative))?, limit, cancel)?
-            }
-            Address::Bundled(files) => read_limited(files.open(relative)?, limit, cancel)?,
-            Address::Https(base) => read_limited(
-                self.get(&format!("{base}/{relative}"), cancel)?.as_reader(),
-                limit,
+        let data = if let Some(base) = remote {
+            read_limited(
+                self.get(&format!("{base}/catalog.json"), cancel)?
+                    .as_reader(),
+                CATALOG_LIMIT,
                 cancel,
             )
             .map_err(|e| match e {
                 Error::Io(_) => Error::Network,
                 other => other,
-            })?,
+            })?
+        } else {
+            read_limited(self.open_included("catalog.json")?, CATALOG_LIMIT, cancel)?
         };
         self.0
             .downloaded
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         Ok(data)
+    }
+    fn open_included(&self, relative: &str) -> io::Result<Box<dyn Read>> {
+        match &self.config().address {
+            Address::Local(root) => Ok(Box::new(fs::File::open(root.join(relative))?)),
+            Address::Bundled(files) => files.open(relative),
+            Address::Https(_) => Err(io::ErrorKind::NotFound.into()),
+        }
+    }
+    pub(crate) fn channel(&self) -> Option<&str> {
+        match &self.config().address {
+            Address::Https(url) => Some(url),
+            _ => self.config().updates.as_deref(),
+        }
     }
     fn parse(&self, bytes: &[u8]) -> Result<Index> {
         let catalog = Catalog::verify(bytes, &self.config().key)?;
@@ -344,18 +383,54 @@ impl Store {
     pub(crate) fn cached_only(&self) -> bool {
         self.config().offline && matches!(self.config().address, Address::Https(_))
     }
+    /// The first view can select a verified included release even when the
+    /// server is slow. This path never opens a socket or reads audio.
+    pub(crate) fn startup_index(&self) -> Result<Index> {
+        if self.config().updates.is_some() && self.0.included.get().is_none() {
+            let cancel = Cancel::default();
+            let bytes = self.library_bytes(None, &cancel)?;
+            let seed = self.parse(&bytes)?;
+            let selected = self.adopt(&bytes, seed.clone(), true, &cancel)?;
+            let _ = self.0.included.set(seed);
+            return Ok(selected);
+        }
+        self.cached()
+    }
+    /// Authorize new installations only if the release is still listed,
+    /// compatible and unrevoked in the current signed catalog.
+    pub(crate) fn included<'a>(&self, index: &'a Index, id: &str) -> Option<&'a Release> {
+        let catalog = index.catalog();
+        let seed = self.0.included.get()?.catalog().latest(id)?;
+        catalog
+            .releases
+            .iter()
+            .find(|r| *r == seed && catalog.allows(r))
+    }
     pub fn refresh(&self, cancel: &Cancel) -> Result<Index> {
         cancel.check()?;
+        if self.config().updates.is_some() {
+            let local = self.startup_index().or_else(|_| self.cached());
+            if self.config().offline {
+                return local;
+            }
+        }
         if self.cached_only() {
             return self.cached().map_err(|e| match e {
                 Error::Io(ref e) if e.kind() == io::ErrorKind::NotFound => Error::Missing,
                 other => other,
             });
         }
-        let _lock = self.0.refresh.lock().map_err(|_| Error::Cancelled)?;
-        let bytes = self.library_bytes("catalog.json", CATALOG_LIMIT, cancel)?;
+        let bytes = self.library_bytes(self.channel(), cancel)?;
         let index = self.parse(&bytes)?;
+        self.adopt(&bytes, index, false, cancel)
+    }
+    fn adopt(&self, bytes: &[u8], index: Index, included: bool, cancel: &Cancel) -> Result<Index> {
+        let _lock = self.0.refresh.lock().map_err(|_| Error::Cancelled)?;
+        cancel.check()?;
         if let Ok(current) = self.cached() {
+            if included && current.catalog.sequence > index.catalog.sequence {
+                return Ok(current);
+            }
             if current.catalog.sequence > index.catalog.sequence
                 || (current.catalog.sequence == index.catalog.sequence
                     && current.receipt != index.receipt)
@@ -386,7 +461,7 @@ impl Store {
             }
         }
         cancel.check()?;
-        atomic(&self.root().join("catalog.json"), &bytes)?;
+        atomic(&self.root().join("catalog.json"), bytes)?;
         Ok(index)
     }
     pub(crate) fn remember(
@@ -501,25 +576,27 @@ impl Store {
         }
         self.0.transfers.fetch_add(1, Ordering::Relaxed);
         let relative = format!("blobs/{}", b.sha256);
-        match &self.config().address {
-            Address::Local(root) => self.receive(
-                &target,
-                fs::File::open(root.join(relative))?,
-                &b.sha256,
-                b.size,
-                cancel,
-            )?,
-            Address::Bundled(files) => {
-                self.receive(&target, files.open(&relative)?, &b.sha256, b.size, cancel)?
+        if !matches!(self.config().address, Address::Https(_)) {
+            let local = self
+                .open_included(&relative)
+                .map_err(Error::from)
+                .and_then(|file| self.receive(&target, file, &b.sha256, b.size, cancel));
+            match local {
+                Ok(()) => return Ok(target),
+                Err(err) if self.config().updates.is_none() => return Err(err),
+                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(Error::Integrity) if !self.config().offline => {}
+                Err(err) => return Err(err),
             }
-            Address::Https(base) => self.download(
-                &target,
-                &format!("{base}/{relative}"),
-                &b.sha256,
-                b.size,
-                cancel,
-            )?,
         }
+        let base = self.channel().ok_or(Error::Missing)?;
+        self.download(
+            &target,
+            &format!("{base}/{relative}"),
+            &b.sha256,
+            b.size,
+            cancel,
+        )?;
         Ok(target)
     }
     pub(crate) fn object(

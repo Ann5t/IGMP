@@ -1,5 +1,22 @@
 # Java 版调研 · 2026-12-16
 
+## 为什么标注 Java 版
+
+「Java 版」说明声景参考了哪一套资源清单和调度规则。Windows、Linux 和 Android 使用同一个包。IGMP 不需要安装 Java 运行环境或启动游戏。
+
+两个版本有大量共同曲目。[Java 1.21.6](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-6) 和[基岩版 1.21.90](https://www.minecraft.net/en-us/article/minecraft-1-21-90-bedrock-changelog) 在同一次更新里都增加了 Amos Roddy 的五首背景音乐。即使曲名一致，也要分别核实哪些场景会选到它、切换条件和等待时间。
+
+2026-12-19 对照了 [Java 26.4 的声音事件](https://resources.download.minecraft.net/47/47dd42d1c6987234530b4efc0d44d3c3eaebd7c7) 和 Mojang 基岩版样例的[场景映射](https://github.com/Mojang/bedrock-samples/blob/8f675ac1018d3c170a8cc1027421275c7867ad2b/resource_pack/sounds/music_definitions.json)与[声音事件](https://github.com/Mojang/bedrock-samples/blob/8f675ac1018d3c170a8cc1027421275c7867ad2b/resource_pack/sounds/sound_definitions.json)。
+
+| 场景 | Java 版 | 基岩版样例 |
+| --- | --- | --- |
+| 水下 | `music.under_water` 列出 Axolotl、Dragon Fish、Shuniji | `music.game.water` 列出同样三首 |
+| 创造模式 | `music.creative` 含六首创造曲，还引用普通游戏音乐事件 `music.game` | `music.game.creative` 只列出六个创造曲文件 |
+
+这次核对仅覆盖上述配置。不能由单个事件推断实际游玩时所有可能的音乐，也没有验证两版音频文件的编码和混音一致。当前只实现 Java 版声景。
+
+## Java 版逐版比较
+
 从 [Mojang 版本清单](https://piston-meta.mojang.com/mc/game/version_manifest_v2.json) 读取 1.7.2 至 26.4 的 85 个正式版，逐版读取版本 JSON 的 assetIndex.url，共 34 个索引地址。比较 minecraft/sounds/music/ 下 .ogg 相对路径和 SHA-1 的完整映射。1.7.2 至 1.7.9 的旧布局未匹配，不代表没有音乐。以下为其余 77 版的文件分组，按索引 size 求和向下取整到十进制 MB，不含独立唱片目录及普通音效。
 
 | Java 正式版 | 文件数 | MB |

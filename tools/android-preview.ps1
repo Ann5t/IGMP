@@ -3,7 +3,9 @@ param(
     [switch]$Lab,
     [switch]$X86Only,
     [switch]$Bundled,
-    [int]$Code = 19
+    [int]$Code = 20,
+    [string]$UpdatesUrl = '',
+    [string]$Notices = ''
 )
 # -Bundled is the independent listening preview. The original debug flavor still supports ADB pairing.
 $ErrorActionPreference = 'Stop'
@@ -16,6 +18,16 @@ $tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
 $jar = Join-Path $env:ANDROID_HOME 'platforms/android-35/android.jar'
 $llvm = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/windows-x86_64/bin'
 $env:PATH = "$env:JAVA_HOME/bin;$tools;$llvm;$env:PATH"
+$env:IGMP_BUNDLE_UPDATES_URL = $null
+if ($UpdatesUrl) {
+    $uri = [uri]$UpdatesUrl
+    if (!$Bundled -or !$uri.IsAbsoluteUri -or !$uri.Host -or $uri.UserInfo -or
+        !$uri.Port -or !$UpdatesUrl.StartsWith('https://') -or
+        $UpdatesUrl -match '[^!-~]|[@?#\\%]|/$|^https://[^/]+:(/|$)|/\.\.?(/|$)') {
+        throw 'Use -Bundled and a plain HTTPS base without a trailing slash.'
+    }
+    $env:IGMP_BUNDLE_UPDATES_URL = $UpdatesUrl
+}
 if ($Bundled) {
     $env:IGMP_APK_KEY = $key
     $env:IGMP_PREVIEW_KEY = $null
@@ -31,6 +43,12 @@ $flavor = if ($Lab) {'lab'} else {'preview'}
 if ($Bundled) { $flavor = "listening-$flavor" }
 $apk = "out/igmp-$flavor.apk"
 $Catalog = (Resolve-Path -LiteralPath $Catalog).Path
+if ($Notices) {
+    if (!$Bundled) { throw 'Notices require a bundled preview.' }
+    $Notices = (Resolve-Path -LiteralPath $Notices).Path
+    python -B "$root/tools/runtime_notices.py" android --check $Notices
+    if ($LASTEXITCODE) { throw 'Invalid Android dependency notices.' }
+}
 $src = "platforms/mobile"
 Push-Location -LiteralPath $root
 try {
@@ -43,6 +61,10 @@ try {
     if ($Bundled) {
         $assets = New-Item -ItemType Directory -Path "$dir/assets"
         cargo run --locked -p igmp-player --example bundle -- $Catalog "$assets/library"
+        Copy-Item -LiteralPath "$root/LICENSE" -Destination "$assets/LICENSE"
+        if ($Notices) {
+            Copy-Item -LiteralPath $Notices -Destination "$assets/THIRD-PARTY.zip"
+        }
         $id = if ($Lab) { 'dev.igmp.listening.lab' } else { 'dev.igmp.listening' }
         $extra = @('--rename-manifest-package', $id)
     }

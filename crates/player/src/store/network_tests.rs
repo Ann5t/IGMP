@@ -187,6 +187,180 @@ fn interrupted_audio_is_not_a_disk_error_and_only_the_missing_bytes_are_retried(
     assert!(pack.resolve("song", false, &cancel).is_ok());
 }
 
+// Snapshot a local installation before the remote fixture advances. Tests
+// share only the signing identity, never a writable cache or origin files.
+fn included(lab: &Lab) -> std::path::PathBuf {
+    let src = lab.temp.path().join("origin");
+    let dest = lab.temp.path().join("included");
+    fs::create_dir_all(dest.join("blobs")).unwrap();
+    fs::copy(src.join("catalog.json"), dest.join("catalog.json")).unwrap();
+    for p in fs::read_dir(src.join("blobs")).unwrap().flatten() {
+        fs::copy(p.path(), dest.join("blobs").join(p.file_name())).unwrap();
+    }
+    dest
+}
+
+fn paired(store: &Store, root: std::path::PathBuf, offline: bool) -> Store {
+    let mut cfg = store.config().clone();
+    let Address::Https(url) = cfg.address else {
+        unreachable!()
+    };
+    cfg.address = Address::Local(root);
+    cfg.updates = Some(url);
+    cfg.offline = offline;
+    let mut pair = Store::new(cfg).unwrap();
+    Arc::get_mut(&mut pair.0).unwrap().http = store.0.http.clone();
+    pair
+}
+
+#[test]
+fn bundled_play_does_not_wait_for_https_and_updates_only_after_a_click() {
+    use crate::transport::Command;
+    use crossbeam_channel::bounded;
+    use std::time::Duration;
+    let lab = Lab::new();
+    let one = lab.release("lake", 1, 0);
+    lab.publish(1, vec![one.clone()], vec![]);
+    let root = included(&lab);
+    lab.publish(2, vec![lab.release("lake", 2, 0), one], vec![]);
+    let (arrived, request) = bounded(1);
+    let (resume, hold) = bounded(1);
+    let (_server, web) = serve(&lab, move |path, _, bytes| {
+        if path == "/catalog.json" {
+            arrived.send(()).unwrap();
+            let _ = hold.recv_timeout(Duration::from_secs(4));
+        }
+        Reply::ok(bytes)
+    });
+    let store = paired(&web, root.clone(), false);
+    let mut host = crate::host::Host::start(&store);
+    request.recv_timeout(Duration::from_secs(3)).unwrap();
+    let first = host.until(|s| s.refreshing && !s.items.is_empty());
+    assert_eq!(first.catalog_sequence, 1);
+    host.select("lake");
+    let mut first_device = host.device();
+    assert!(crate::host::consume(&mut first_device) > 0.);
+    assert!(host.until(|s| s.playing()).refreshing);
+    resume.send(()).unwrap();
+    let offered = host.until(|s| s.items[0].update);
+    assert_eq!(offered.current.unwrap().revision, 1);
+    host.controller
+        .send(Command::Select("lake".into(), Target::Update));
+    let mut updated = host.device();
+    assert!(crate::host::consume(&mut updated) > 0.);
+    host.until(|s| s.current.as_ref().is_some_and(|p| p.revision == 2));
+    host.controller.close();
+    let offline = paired(&web, root, true);
+    assert_eq!(
+        offline
+            .refresh(&Cancel::default())
+            .unwrap()
+            .catalog()
+            .sequence,
+        2
+    );
+    let h = crate::host::Host::new(&offline);
+    h.select("lake");
+    let mut reopened = h.device();
+    assert!(crate::host::consume(&mut reopened) > 0.);
+    assert_eq!(h.until(|s| s.playing()).current.unwrap().revision, 2);
+}
+
+#[test]
+fn rejected_channel_refresh_keeps_the_local_player_and_recovers_on_retry() {
+    use crate::transport::{Command, Problem};
+    let lab = Lab::new();
+    let one = lab.release("lake", 1, 0);
+    lab.publish(1, vec![one.clone()], vec![]);
+    let root = included(&lab);
+    lab.publish(2, vec![one, lab.release("lake", 2, 0)], vec![]);
+    let mut attempt = 0;
+    let (_server, web) = serve(&lab, move |path, _, bytes| {
+        assert_eq!(path, "/catalog.json");
+        attempt += 1;
+        let mut response = Reply::ok(bytes);
+        match attempt {
+            1 => {
+                let mut envelope: serde_json::Value =
+                    serde_json::from_slice(&response.data).unwrap();
+                envelope["signature"] = "00".repeat(64).into();
+                return Reply::ok(serde_json::to_vec(&envelope).unwrap());
+            }
+            2 => response.data.truncate(30),
+            _ => {}
+        }
+        response
+    });
+    let store = paired(&web, root, false);
+    let mut host = crate::host::Host::start(&store);
+    let check = host.until(|s| !s.refreshing && s.library_problem.is_some());
+    assert_eq!(check.library_problem, Some(Problem::Integrity));
+    assert!(check.cached && check.problem.is_none());
+    assert_eq!(store.cached().unwrap().catalog().sequence, 1);
+    host.select("lake");
+    let mut audio = host.device();
+    assert!(crate::host::consume(&mut audio) > 0.);
+    host.until(|s| s.playing());
+    host.controller.send(Command::Refresh);
+    let lost = host.until(|s| s.library_problem == Some(Problem::Network));
+    assert!(lost.playing() && lost.problem.is_none() && lost.cached);
+    assert_eq!(lost.catalog_sequence, 1);
+    host.controller.send(Command::Refresh);
+    let ok = host.until(|s| s.catalog_sequence == 2);
+    assert!(ok.playing() && ok.library_problem.is_none() && !ok.cached);
+    assert!(ok.items[0].update);
+    assert_eq!(ok.current.unwrap().revision, 1);
+    assert!(crate::host::consume(&mut audio) > 0.);
+    host.controller.close();
+}
+
+#[test]
+fn bundled_first_play_survives_a_newer_index_then_lost_connectivity_and_revocation() {
+    use crate::library::Profile;
+    let lab = Lab::new();
+    let one = lab.release("lake", 1, 0);
+    lab.publish(1, vec![one.clone()], vec![]);
+    let root = included(&lab);
+    let two = lab.release("lake", 2, 1);
+    lab.publish(2, vec![two.clone(), one.clone()], vec![]);
+    let (_server, web) = serve(&lab, |path, _, bytes| {
+        assert_eq!(path, "/catalog.json", "no asset request before update");
+        Reply::ok(bytes)
+    });
+    let cancel = Cancel::default();
+    let pair = paired(&web, root.clone(), false);
+    let index = pair.refresh(&cancel).unwrap();
+    let profile = Profile::default();
+    let update = pair
+        .offer(&index, &profile, "lake", Target::Update)
+        .unwrap();
+    assert!(update.needs_consent());
+    assert!(matches!(update.prepare(None, &cancel), Err(Error::Consent)));
+    let offline = paired(&web, root.clone(), true);
+    let cached = offline.refresh(&cancel).unwrap();
+    let play = offline
+        .offer(&cached, &profile, "lake", Target::Play)
+        .unwrap();
+    assert_eq!(play.release().revision, 1);
+    play.prepare(None, &cancel)
+        .unwrap()
+        .resolve("song", true, &cancel)
+        .unwrap();
+    lab.publish(3, vec![two, one.clone()], vec![one.manifest.sha256]);
+    pair.refresh(&cancel).unwrap();
+    let restarted = paired(&web, root, true);
+    let latest = restarted.refresh(&cancel).unwrap();
+    assert_eq!(latest.catalog().sequence, 3);
+    assert_eq!(
+        restarted
+            .offer(&latest, &profile, "lake", Target::Play)
+            .unwrap()
+            .release()
+            .revision,
+        2
+    );
+}
+
 #[test]
 fn truncated_refresh_keeps_an_existing_offline_library_and_reports_network() {
     let lab = Lab::new();

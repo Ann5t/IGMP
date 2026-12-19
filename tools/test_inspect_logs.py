@@ -42,6 +42,17 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(logs.default_logs("posix", {"XDG_DATA_HOME": "relative",
                          "HOME": str(self.root)}), self.root / ".local/share/IGMP/player-v1/diagnostics")
 
+    def test_cached_catalog_notice_does_not_mask_playback_failures(self):
+        events = [("start", 0), ("library_fallback", {"kind": "Network"})]
+        self.journal(events + [("exit", 0)])
+        code, output = self.run_command(self.log)
+        self.assertEqual(code, 0)
+        self.assertIn("saved catalog after refresh x1 (last: Network)", output)
+        self.journal(events + [("failure", {"kind": "Device"}), ("exit", 0)])
+        code, output = self.run_command(self.log)
+        self.assertEqual(code, 1)
+        self.assertIn("recorded playback failure", output)
+
     def test_new_failures_and_audio_faults_are_not_silent_successes(self):
         for key in ("missing_frames", "device_underruns", "rejected", "clipped"):
             with self.subTest(key=key):

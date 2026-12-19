@@ -72,7 +72,7 @@ impl Owner {
         mail: Mailbox,
         zh: bool,
     ) -> Self {
-        let index = store.cached().ok();
+        let index = store.startup_index().or_else(|_| store.cached()).ok();
         let view = Snapshot {
             last: profile.active.clone(),
             volume: profile.volume.unwrap_or(70).min(100),
@@ -81,6 +81,7 @@ impl Owner {
             keep_open: profile.keep_open.unwrap_or(true),
             auto_open: profile.auto_open,
             cached: index.is_some(),
+            local_library: store.channel().is_none(),
             ..Snapshot::default()
         };
         Self {
@@ -138,14 +139,19 @@ impl Owner {
             .iter()
             .map(|r| {
                 let installed = self.profile.installed.get(&r.id);
+                let included = self.store.included(i, &r.id);
+                let available = installed
+                    .map(|p| p.current.revision)
+                    .or_else(|| included.map(|p| p.revision));
                 Entry {
                     id: r.id.clone(),
                     title: r.title.clone(),
                     revision: r.revision,
                     bytes: r.download_bytes,
                     installed: installed.is_some(),
+                    included: self.view.local_library || included.is_some(),
                     supported: i.catalog().allows(r),
-                    update: installed.is_some_and(|p| p.current.revision < r.revision),
+                    update: available.is_some_and(|v| v < r.revision),
                     rollback: installed.is_some_and(|p| p.previous.is_some()),
                 }
             })
@@ -157,7 +163,10 @@ impl Owner {
             return;
         }
         self.view.refreshing = true;
-        self.view.problem = None;
+        if self.index.is_none() || self.store.channel().is_none() {
+            self.view.problem = None;
+        }
+        self.view.library_problem = None;
         self.dirty = true;
         self.log("library_request", json!(0));
         jobs::index(self.store.clone(), self.mail.clone(), self.refresh.clone());
@@ -685,8 +694,15 @@ impl Owner {
                             self.problem(&e);
                         }
                         self.index = Some(i);
-                        self.view.cached = self.store.cached_only();
+                        self.view.cached =
+                            self.store.config().offline && self.store.channel().is_some();
                         self.entries();
+                    }
+                    Err(e) if self.index.is_some() && self.store.channel().is_some() => {
+                        let kind = Problem::from(&e);
+                        self.view.cached = true;
+                        self.view.library_problem = Some(kind);
+                        self.log("library_fallback", json!({"kind":format!("{kind:?}")}));
                     }
                     Err(e) => {
                         self.view.cached = self.index.is_some();
