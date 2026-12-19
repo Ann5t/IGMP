@@ -153,7 +153,19 @@ fn four_layouts_use_the_same_touch_targets() {
         v.set_bottom_safe(if small { 42. } else { 0. });
         v.set_panel(1);
         base.local_library = true;
-        apply(&v, None, &base);
+        let mut english = base.clone();
+        english.zh = false;
+        apply(&v, None, &english);
+        assert_eq!(
+            v.get_packs().row_data(1).unwrap().name,
+            base.items[1].title.en
+        );
+        capture(&window, "library-en", width, height);
+        apply(&v, Some(&english), &base);
+        assert_eq!(
+            v.get_packs().row_data(1).unwrap().name,
+            base.items[1].title.zh
+        );
         capture(&window, "library", width, height);
         let mut saved = base.clone();
         saved.local_library = false;

@@ -1,6 +1,6 @@
 # IGMP · Immersive Game Music Player
 
-[官网试听](https://ann5t.github.io/igmp-site/) · [English walkthrough](https://ann5t.github.io/igmp-site/en.html) · [开发指南](CONTRIBUTING.md) · [检查结果](https://github.com/Ann5t/IGMP/actions/workflows/checks.yml) · [GPL-3.0-only](LICENSE)
+[官网试听](https://ann5t.github.io/igmp-site/) · [English walkthrough](https://ann5t.github.io/igmp-site/en.html) · [开发指南](CONTRIBUTING.md) · [本地验收记录](results/公共接口验收.md) · [GPL-3.0-only](LICENSE)
 
 按下播放，去做自己的事。
 
@@ -51,7 +51,7 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 | Linux | 已在 WSL 下验证构建、窗口和独立 PulseAudio 输出和 MPRIS 媒体控制。WSLg 转发曾停顿，原生桌面和物理声卡待验证。 |
 | 鸿蒙、iOS、macOS | 鸿蒙预留接口，苹果平台暂缓。 |
 
-[统一架构](docs/统一架构规划.md) · [构建与操作手册](DEVELOPMENT.md) · [调度研究](docs/Java版调研.md) · [S10 模型与边界](docs/S10使用与验证.md) · [开发版诊断](docs/开发版诊断.md) · [提交改动](CONTRIBUTING.md)
+[统一架构](docs/统一架构规划.md) · [构建与操作手册](DEVELOPMENT.md) · [调度研究](docs/Java版调研.md) · [S10 播放与分轨导入](docs/S10使用与验证.md) · [开发版诊断](docs/开发版诊断.md) · [提交改动](CONTRIBUTING.md)
 
 ## 许可与关联声明
 
