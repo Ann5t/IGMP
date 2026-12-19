@@ -243,8 +243,36 @@ fn bundled_playback_and_controls() {
     );
     h.dispatch(4);
     until(&mut h, &audio, |s| s.phase == Phase::Idle);
+    // Leave the old pair in place. The 44.1 kHz WAV has the opposite
+    // polarity, so counting frames checks priority and channel mapping.
+    let bytes = 2 * 44_100 * 6u32;
+    let mut wave = b"RIFF".to_vec();
+    wave.extend((bytes + 36).to_le_bytes());
+    wave.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    wave.extend(44_100u32.to_le_bytes());
+    wave.extend((44_100 * 6u32).to_le_bytes());
+    wave.extend(b"\x06\0\x18\0data");
+    wave.extend(bytes.to_le_bytes());
+    wave.extend([0, 0, 0xe0, 0, 0, 0x20].repeat(88_200));
+    std::fs::write(folder.join("opening.wav"), wave).unwrap();
+    h.surface.view.invoke_choose(1, 0);
+    until(&mut h, &audio, |s| s.playing());
+    let mut native = 0;
+    for _ in 0..30 {
+        native += audio
+            .pull(480)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|p| p[0] < -50 && p[1] > 50)
+            .count();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(native > 5_000, "imported WAV frames: {native}");
+    h.dispatch(4);
+    until(&mut h, &audio, |s| s.phase == Phase::Idle);
     assert!(!h.dispatch(999));
     println!(
-        "catalog, refusal, S16 peak {peak}, pause/resume, interrupt, rotate, stop, language and {stereo} imported stereo frames OK"
+        "catalog, refusal, S16 peak {peak}, pause/resume, interrupt, rotate, stop, language, {stereo} paired PCM and {native} stereo WAV frames OK"
     );
 }

@@ -22,7 +22,7 @@ python -B tools/harmony_preview.py --project "$HOME/Documents/IGMP-HarmonyOS" --
 
 1. 用 DevEco Studio 打开**生成的目录**。先核对项目来源。连接自己的测试机并在手机上确认 USB 调试。
 2. 打开「文件 → 项目结构 → Project → Signing Configs」，按[华为自动签名说明](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/ide-signing-auto/)为 `dev.igmp.player` 和这台设备配置调试签名。登录、授权、注册设备由账号所有者完成。签名文件和生成的根目录 `build-profile.json5` 留在本机。
-3. 选择测试机，运行 `entry`。看到「本机声景库」后，先用强音争霸的合成示例对照播放。若需要分轨，在播放页打开「设置 → 从设备导入」，按[本地分轨格式](../../docs/S10使用与验证.md#本地分轨)多选左右声道文件，停止后重新打开声景。只使用有权使用的音频。选择 Minecraft 时先确认使用条件，再按需联网获取音频。
+3. 选择测试机，运行 `entry`。看到「本机声景库」后，先用强音争霸的合成示例对照播放。若需要分轨，在播放页打开「设置 → 从设备导入」，按[本地分轨格式](../../docs/S10使用与验证.md#本地分轨)多选生成的立体声 WAV 或旧版 PCM 文件，停止后重新打开声景。只使用有权使用的音频。选择 Minecraft 时先确认使用条件，再按需联网获取音频。
 4. 用相同输出设备测试前台、回到桌面、锁屏、媒体键暂停与恢复、拔耳机和停止播放。遇到卡顿时记下时间和当前声景。在 DevEco 的 HiLog 里按标签 `IGMP` 过滤。暂停或关闭渲染器时，`OHAudio frames` 是累计写入帧数，`underruns` 是当前渲染器的欠载计数。计数为零也不能排除其他环节造成的卡顿。
 
 ## 组成和验证

@@ -17,6 +17,7 @@ pub const CAPABILITIES: &[&str] = &[
     "motion-1",
     "bed-1",
     "loops-1",
+    "wave-loops-1",
     "frames-1",
     "art-1",
     "attribution-1",
@@ -266,6 +267,8 @@ pub enum Source {
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Encoded,
+    /// Frame-addressable integer PCM WAVE. The source clock is in the header.
+    Wave,
     /// Signed 16-bit mono little-endian at 24 kHz.
     Pcm,
     /// Already arranged and normalized loop. Skip short-clip assembly.
@@ -388,7 +391,15 @@ impl Manifest {
                 Source::Folder if a.format == Format::Encoded => 0,
                 _ => return Err(Error::Invalid("unapproved media source")),
             };
-            if a.format != Format::Encoded && (size % 2 != 0 || size > 24 * 1024 * 1024) {
+            if a.format == Format::Wave
+                && (!r.required.iter().any(|name| name == "wave-loops-1")
+                    || !matches!(a.source, Source::Library { .. } | Source::Import { .. }))
+            {
+                return Err(Error::Invalid("wave source or capability"));
+            }
+            if matches!(a.format, Format::Pcm | Format::Prepared)
+                && (size % 2 != 0 || size > 24 * 1024 * 1024)
+            {
                 return Err(Error::Invalid("PCM length"));
             }
             bytes += size;

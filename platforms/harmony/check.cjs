@@ -122,7 +122,8 @@ async function imports() {
         async open(fd) { return {fd}; },
         async stat(p) {
           const size = p === 'odd.pcm' ? 3 : p === 'empty.ogg' ? 0 :
-            p === 'huge.pcm' ? 30e6 : p.endsWith('cut.pcm.part') ? 6 : 8;
+            p === 'huge.pcm' ? 30e6 : p.endsWith('cut.pcm.part') ? 6 :
+            p.includes('early-0-1.wav') ? 50803244 : p === 'huge.wav' ? 270e6 : 8;
           return { size, isFile: () => true };
         },
         async copyFile(_, temp) { assert.ok(temp.startsWith(folder + '/.')); },
@@ -138,11 +139,11 @@ async function imports() {
   await assert.rejects(chooseFiles(ctx, folder + '/../test', false), /invalid library/);
   assert.equal(await chooseFiles(ctx, folder, false), '');
   selected.push('../bad.ogg', 'bad.exe', 'odd.pcm', 'empty.ogg', 'huge.pcm', 'cut.pcm',
-    'fail.pcm', 'track.pcm', '音乐.ogg');
-  assert.match(await chooseFiles(ctx, folder, true), /已复制 2 个文件，跳过 7 个/);
-  assert.deepEqual(published, [folder + '/track.pcm', folder + '/音乐.ogg']);
+    'fail.pcm', 'track.pcm', '音乐.ogg', 'early-0-1.wav', 'huge.wav');
+  assert.match(await chooseFiles(ctx, folder, true), /已复制 3 个文件，跳过 8 个/);
+  assert.deepEqual(published, [folder + '/track.pcm', folder + '/音乐.ogg', folder + '/early-0-1.wav']);
   assert.deepEqual(closed, selected.slice(2));
-  assert.equal(deleted.length, 5);
+  assert.equal(deleted.length, 6);
 }
 Promise.all([media(), imports()]).then(() => {
   console.log('HarmonyOS session races, media keys, task refusal, file validation and recovery OK');

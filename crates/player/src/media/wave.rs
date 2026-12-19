@@ -1,0 +1,277 @@
+//! Seekable PCM for synchronised loops. Restrict this reader to fixed-width
+//! integer RIFF/WAVE so an offset is exact and never needs a full-track decode.
+use super::{Error, Result, Stream, resample};
+use std::{
+    fs::File,
+    io::{BufReader, Read, Seek, SeekFrom},
+    path::Path,
+};
+
+struct Wave {
+    file: BufReader<File>,
+    data: u64,
+    frames: u64,
+    remaining: u64,
+    channels: usize,
+    width: usize,
+    repeat: bool,
+}
+
+fn word(b: &[u8]) -> u16 {
+    u16::from_le_bytes([b[0], b[1]])
+}
+
+fn dword(b: &[u8]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+
+fn header(file: &mut File) -> Result<(u32, usize, usize, u64, u64)> {
+    let mut head = [0; 12];
+    file.read_exact(&mut head)?;
+    let end = u64::from(dword(&head[4..])) + 8;
+    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" || end != file.metadata()?.len() {
+        return Err(Error::Invalid("wave container"));
+    }
+    let mut format = None;
+    let mut position = 12;
+    // Bound header parsing even for an imported file with empty chunks.
+    for _ in 0..128 {
+        if position + 8 > end {
+            break;
+        }
+        file.seek(SeekFrom::Start(position))?;
+        let mut chunk = [0; 8];
+        file.read_exact(&mut chunk)?;
+        let len = u64::from(dword(&chunk[4..]));
+        position += 8;
+        if position + len > end {
+            return Err(Error::Invalid("wave chunk"));
+        }
+        match &chunk[..4] {
+            b"fmt " if len >= 16 && format.is_none() => {
+                let mut fmt = [0; 40];
+                file.read_exact(&mut fmt[..len.min(40) as usize])?;
+                let channels = word(&fmt[2..]);
+                let hz = dword(&fmt[4..]);
+                let bits = word(&fmt[14..]);
+                let pcm = word(&fmt) == 1
+                    || (word(&fmt) == 0xfffe
+                        && len >= 40
+                        && word(&fmt[16..]) >= 22
+                        && word(&fmt[18..]) == bits
+                        && fmt[24..] == [1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+                if !pcm
+                    || !matches!(channels, 1 | 2)
+                    || !(8000..=192000).contains(&hz)
+                    || !matches!(bits, 16 | 24 | 32)
+                    || word(&fmt[12..]) != channels * (bits / 8)
+                    || dword(&fmt[8..]) != hz * u32::from(channels * (bits / 8))
+                {
+                    return Err(Error::Invalid("wave format"));
+                }
+                format = Some((hz, usize::from(channels), usize::from(bits / 8)));
+            }
+            b"data" => {
+                let (hz, channels, width) = format.ok_or(Error::Invalid("missing wave format"))?;
+                let stride = (channels * width) as u64;
+                if len < stride || !len.is_multiple_of(stride) {
+                    return Err(Error::Invalid("wave length"));
+                }
+                return Ok((hz, channels, width, position, len / stride));
+            }
+            _ => {}
+        }
+        position += len + (len & 1);
+    }
+    Err(Error::Invalid("missing wave data"))
+}
+
+pub(super) fn open(path: &Path, rate: u32, offset: u64, repeat: bool) -> Result<Stream> {
+    let mut file = File::open(path)?;
+    let (hz, channels, width, data, frames) = header(&mut file)?;
+    let ticks = offset.checked_mul(u64::from(hz)).ok_or(Error::Budget)?;
+    let frame = ticks / u64::from(rate);
+    let phase = (ticks % u64::from(rate)) as u32;
+    if !repeat && frame >= frames {
+        return Err(Error::Missing);
+    }
+    let past = if hz == rate {
+        0
+    } else if repeat {
+        resample::HISTORY
+    } else {
+        frame.min(resample::HISTORY as u64) as usize
+    };
+    let start = (frame % frames + frames - past as u64 % frames) % frames;
+    file.seek(SeekFrom::Start(data + start * (channels * width) as u64))?;
+    let samples = Wave {
+        file: BufReader::with_capacity(32 * 1024, file),
+        data,
+        frames,
+        remaining: frames - start,
+        channels,
+        width,
+        repeat,
+    };
+    Ok(resample::stream(samples, hz, rate, phase, past))
+}
+
+impl Iterator for Wave {
+    type Item = [f32; 2];
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            if !self.repeat {
+                return None;
+            }
+            self.file.seek(SeekFrom::Start(self.data)).ok()?;
+            self.remaining = self.frames;
+        }
+        let mut frame = [0; 8];
+        self.file
+            .read_exact(&mut frame[..self.width * self.channels])
+            .ok()?;
+        self.remaining -= 1;
+        let sample = |i: usize| {
+            let mut bytes = [0u8; 4];
+            bytes[4 - self.width..].copy_from_slice(&frame[i..i + self.width]);
+            i32::from_le_bytes(bytes) as f32 / 2147483648.
+        };
+        Some([sample(0), sample((self.channels - 1) * self.width)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pcm(path: &Path, hz: u32, bits: u16, n: usize) {
+        let width = (bits / 8) as usize;
+        let size = (2 * width * n) as u32;
+        let mut b = b"RIFF".to_vec();
+        b.extend((size + 46).to_le_bytes());
+        b.extend(b"WAVEJUNK\x01\0\0\0x\0fmt \x10\0\0\0\x01\0\x02\0");
+        b.extend(hz.to_le_bytes());
+        b.extend((hz * 2 * width as u32).to_le_bytes());
+        b.extend((2 * width as u16).to_le_bytes());
+        b.extend(bits.to_le_bytes());
+        b.extend(b"data");
+        b.extend(size.to_le_bytes());
+        for i in 0..n {
+            let x = (((i % 29) as i32 + 1) * 65536) + 256;
+            for value in [x, -x] {
+                b.extend(&value.to_le_bytes()[4 - width..]);
+            }
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn lossless_integer_input_and_strict_file_bounds() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("native.wav");
+        for bits in [16, 24, 32] {
+            pcm(&path, 48_000, bits, 3);
+            let data: Vec<_> = open(&path, 48_000, 0, false).unwrap().collect();
+            let first = if bits == 16 {
+                [1. / 32768., -2. / 32768.]
+            } else {
+                [257. / 8388608., -257. / 8388608.]
+            };
+            assert_eq!(data.len(), 6);
+            assert_eq!(data[..2], first);
+            assert_eq!(
+                open(&path, 48_000, 2, true)
+                    .unwrap()
+                    .take(6)
+                    .collect::<Vec<_>>(),
+                [&data[4..], &data[..4]].concat()
+            );
+            assert!(open(&path, 48_000, 3, false).is_err());
+        }
+        let mut b = std::fs::read(&path).unwrap();
+        b.pop();
+        std::fs::write(&path, b).unwrap();
+        assert!(open(&path, 48_000, 0, true).is_err());
+    }
+
+    #[test]
+    fn a_signed_package_must_opt_in_and_can_still_fall_back_to_raw_imports() {
+        use crate::{
+            catalog::Manifest, fixtures::Lab, library::Target, media::Request, store::Cancel,
+        };
+        use igmp_protocol::{Choice, Mode};
+        use serde_json::json;
+
+        let lab = Lab::new();
+        let mut release = lab.release("test", 1, 0);
+        let manifest: Manifest = serde_json::from_value(json!({
+            "id":"test","revision":1,"save_version":0,"next":{"en":"Next","zh":"下一首"},
+            "program":{"type":"playlist","tracks":["stereo"],"gap_ms":0,"background":""},
+            "assets":{
+                "stereo":{"format":"wave","source":{"type":"import","name":"song.wav"}},
+                "old":{"format":"pcm","source":{"type":"import","name":"song.pcm"}}
+            }
+        }))
+        .unwrap();
+        assert!(manifest.validate(&release, &[]).is_err());
+        release.required.push("wave-loops-1".into());
+        manifest.validate(&release, &[]).unwrap();
+        release.manifest = lab.blob(&serde_json::to_vec(&manifest).unwrap());
+        let idx = lab.index(1, vec![release]);
+        let cancel = Cancel::default();
+        let package = lab
+            .store
+            .offer(&idx, &Default::default(), "test", Target::Play)
+            .unwrap()
+            .prepare(None, &cancel)
+            .unwrap();
+        let path = package.imports().join("song.wav");
+        std::fs::write(package.imports().join("song.pcm"), [0, 64, 0, 64]).unwrap();
+        let choices = [Choice::new("stereo", 1.), Choice::new("old", 1.)];
+        let request = Request {
+            choices: &choices,
+            rate: 48_000,
+            speed: 1.,
+            offset: 0,
+            mode: Mode::Loop,
+            effects: false,
+            bed: None,
+        };
+        let play = || request.prepare(&package, false, &cancel).unwrap();
+        assert_eq!(play().asset, "old");
+        std::fs::write(&path, b"RIFFxxxxWAVE").unwrap();
+        assert_eq!(play().pcm.frame(), Some([0.5; 2]));
+        pcm(&path, 44_100, 24, 100);
+        let mut sound = play();
+        assert_eq!(sound.asset, "stereo");
+        let [l, r] = sound.pcm.frame().unwrap();
+        assert!(l > 0. && r == -l);
+        assert_eq!(lab.store.stats().external, 0);
+    }
+
+    #[test]
+    fn fractional_seek_and_wrap_match_continuous_stereo_at_both_mix_rates() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("loop.wav");
+        for n in [3, 4410, 16391] {
+            pcm(&path, 44_100, 24, n);
+            for rate in [24_000, 48_000] {
+                let baseline = open(&path, rate, 0, true)
+                    .unwrap()
+                    .take(110_000)
+                    .collect::<Vec<_>>();
+                for offset in [1, 17, 4799, 4800, 4801, 32039, 50109] {
+                    let part = open(&path, rate, offset, true)
+                        .unwrap()
+                        .take(3000)
+                        .collect::<Vec<_>>();
+                    let i = 2 * offset as usize;
+                    assert_eq!(part, baseline[i..i + 3000]);
+                }
+                let total = (n * rate as usize).div_ceil(44_100);
+                assert_eq!(open(&path, rate, 0, false).unwrap().count(), total * 2);
+                assert!(open(&path, rate, total as u64, false).is_err());
+            }
+        }
+    }
+}

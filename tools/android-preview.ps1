@@ -4,7 +4,7 @@ param(
     [switch]$X86Only,
     [switch]$Bundled,
     [switch]$Release,
-    [int]$Code = 21,
+    [int]$Code = 22,
     [string]$UpdatesUrl = '',
     [string]$Notices = ''
 )

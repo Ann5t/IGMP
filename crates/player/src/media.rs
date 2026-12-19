@@ -17,6 +17,9 @@ use std::{
     path::Path,
 };
 
+pub(crate) mod resample;
+mod wave;
+
 const PCM_RATE: u32 = 24000;
 // Protect a single selection from a chain of corrupt files. Missing paths do
 // not count. There is no session-wide limit on tracks, time, or requests.
@@ -153,7 +156,7 @@ impl Raw {
     }
 }
 
-fn decode(path: &Path, rate: u32, speed: f32, offset: u64) -> Result<Stream> {
+fn decode(path: &Path, rate: u32, speed: f32, offset: u64, track: bool) -> Result<Stream> {
     let mut decoder = Decoder::try_from(File::open(path)?).map_err(|_| Error::Invalid("codec"))?;
     if offset != 0 {
         decoder
@@ -161,6 +164,15 @@ fn decode(path: &Path, rate: u32, speed: f32, offset: u64) -> Result<Stream> {
                 offset as f64 * speed as f64 / f64::from(rate),
             ))
             .map_err(|_| Error::Invalid("seek"))?;
+    }
+    // Long musical tracks should preserve the upper band at a different
+    // mix rate. Keep the short, pitch-shifted effects on their own path.
+    let hz = decoder.sample_rate().get();
+    let channels = decoder.channels();
+    if track && speed == 1. && hz != rate && (8000..=192000).contains(&hz) && channels.get() <= 2 {
+        let mut stereo = ChannelCountConverter::new(decoder, channels, 2.try_into().unwrap());
+        let frames = std::iter::from_fn(move || Some([stereo.next()?, stereo.next()?]));
+        return Ok(resample::stream(frames, hz, rate, 0, 0));
     }
     convert(decoder, rate, speed)
 }
@@ -193,7 +205,7 @@ fn convert(decoder: impl rodio::Source + Send + 'static, rate: u32, speed: f32) 
     )))
 }
 fn short(path: &Path, rate: u32, speed: f32, seconds: u32) -> Result<Vec<[f32; 2]>> {
-    let mut data = decode(path, rate, speed, 0)?;
+    let mut data = decode(path, rate, speed, 0, false)?;
     let mut samples = Vec::new();
     while let (Some(l), Some(r)) = (data.next(), data.next()) {
         if samples.len() >= (rate * seconds) as usize {
@@ -373,6 +385,17 @@ impl Request<'_> {
     fn open(&self, path: &Path, fmt: Format, c: &Choice) -> Result<(Pcm, f32)> {
         let repeat = self.mode == Mode::Loop;
         match fmt {
+            Format::Wave => {
+                if self.speed != 1. || self.bed.is_some() || c.trim.is_some() {
+                    return Err(Error::Incompatible);
+                }
+                let mut input = wave::open(path, self.rate, self.offset, repeat)?;
+                let first = Some([
+                    input.next().ok_or(Error::Missing)?,
+                    input.next().ok_or(Error::Missing)?,
+                ]);
+                Ok((Pcm::Stream { input, first }, c.gain))
+            }
             Format::Pcm | Format::Prepared => {
                 if (fmt == Format::Pcm && (self.speed != 1. || self.bed.is_some()))
                     || c.trim.is_some()
@@ -394,7 +417,13 @@ impl Request<'_> {
                 let mut input = if repeat {
                     loop_stream(path, self.rate, self.speed)?
                 } else {
-                    decode(path, self.rate, self.speed, self.offset)?
+                    decode(
+                        path,
+                        self.rate,
+                        self.speed,
+                        self.offset,
+                        self.mode == Mode::Track,
+                    )?
                 };
                 let first = Some([
                     input.next().ok_or(Error::Missing)?,

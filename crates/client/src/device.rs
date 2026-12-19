@@ -60,6 +60,7 @@ where
     };
     let rate = config.sample_rate;
     let channels = config.channels as usize;
+    source.reader().prepare_rate(rate)?;
     let fault = source.reader().fault();
     let stream = device
         .build_output_stream(

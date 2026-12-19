@@ -1,12 +1,12 @@
 [
   {
-    "id": "minecraft-java", "revision": 10,
-    "zh": "确认条款后按需下载游戏音频",
-    "en": "Game audio downloads after confirmation"
+    "id": "minecraft-java", "revision": 11,
+    "zh": "官方音频约 399 MiB，需确认",
+    "en": "Official audio · ~399 MiB"
   },
   {
-    "id": "tft-set10", "revision": 9,
-    "zh": "默认播放合成示例，原声分轨需自行导入",
-    "en": "Synth demo by default. Import your own game stems."
+    "id": "tft-set10", "revision": 10,
+    "zh": "分轨缺失时播放合成示例",
+    "en": "Synth demo for missing stems"
   }
 ]

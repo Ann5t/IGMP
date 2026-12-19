@@ -1,6 +1,6 @@
 //! Platform interface. The callback consumes already mixed stereo frames.
 //! A bounded return queue keeps buffer allocation and deallocation on the worker.
-use crate::{Error, Result};
+use crate::{Error, Result, media::resample::Converter};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use std::{
     sync::{
@@ -53,13 +53,29 @@ pub struct Reader {
     recycle: Sender<Vec<f32>>,
     current: Vec<f32>,
     cursor: usize,
-    // Linear device-rate conversion carries fractional phase across callbacks.
+    released: u64,
+    filter: Option<Box<Converter>>,
+    // Generic endpoints that do not negotiate a rate before their first fill.
     phase: u64,
     left: Option<[f32; 2]>,
     right: Option<[f32; 2]>,
 }
 
 impl Reader {
+    /// Prepare the device clock before starting its callback. Keep any frames
+    /// read ahead when a paused stream reopens on a different route.
+    pub fn prepare_rate(&mut self, rate: u32) -> Result<()> {
+        if !(8000..=384000).contains(&rate) {
+            return Err(Error::Device);
+        }
+        if let Some(f) = &mut self.filter {
+            f.retarget(rate);
+        } else if rate != RATE {
+            self.filter = Some(Box::new(Converter::new(RATE, rate, 0, 0)));
+        }
+        Ok(())
+    }
+
     pub fn fault(&self) -> Fault {
         Fault(self.state.clone())
     }
@@ -78,8 +94,7 @@ impl Reader {
             let n = (self.cursor / 2) as u64;
             self.cursor = 0;
             let _ = self.recycle.try_send(std::mem::take(&mut self.current));
-            self.state.played.fetch_add(n, Ordering::Release);
-            self.state.owner.unpark();
+            self.released += n;
         }
         Some(frame)
     }
@@ -128,8 +143,13 @@ impl Reader {
         let volume = f32::from(self.state.volume.load(Ordering::Relaxed)) / 100.;
         let mut chunks = out.chunks_exact_mut(channels);
         let mut missing = 0;
+        let mut filter = self.filter.take();
         for frame in chunks.by_ref() {
-            if let Some([l, r]) = self.sample(rate) {
+            let sample = match &mut filter {
+                Some(f) => f.next(|| self.pull()),
+                None => self.sample(rate),
+            };
+            if let Some([l, r]) = sample {
                 if channels == 1 {
                     frame[0] = convert((l + r) * 0.5 * volume);
                 } else {
@@ -143,6 +163,17 @@ impl Reader {
             }
         }
         chunks.into_remainder().fill(zero);
+        // A filter can read across a block boundary before the device hears
+        // it. Never acknowledge those future frames as consumed.
+        let buffered = filter.as_ref().map_or(0, |f| f.buffered());
+        self.filter = filter;
+        let played = self
+            .released
+            .saturating_sub(buffered.saturating_sub(self.cursor / 2) as u64);
+        if played > self.state.played.load(Ordering::Relaxed) {
+            self.state.played.store(played, Ordering::Release);
+            self.state.owner.unpark();
+        }
         if missing > 0 && !self.state.drained.load(Ordering::Acquire) {
             self.state.missing.fetch_add(missing, Ordering::Relaxed);
         }
@@ -180,6 +211,8 @@ impl Pipe {
             recycle: back,
             current: Vec::new(),
             cursor: 0,
+            released: 0,
+            filter: None,
             phase: 0,
             left: None,
             right: None,
@@ -289,6 +322,70 @@ mod tests {
         r.fill(&mut out, 48000, 2, |v| v);
         assert_eq!(p.missing(), 1);
     }
+    #[test]
+    fn device_filter_preserves_treble_through_partial_buffers_and_pause() {
+        let (mut p, mut r) = Pipe::new(100);
+        let tone = |i: usize| (std::f64::consts::TAU * 18_500. * i as f64 / 48_000.).sin() as f32;
+        for block in 0..4 {
+            let mut buf = p.reserve().unwrap();
+            for i in 0..1200 {
+                let v = tone(block * 1200 + i);
+                buf.extend([v, -v]);
+            }
+            p.send(buf).unwrap();
+        }
+        r.prepare_rate(44_100).unwrap();
+        let mut samples = [0.; 4410 * 2];
+        for (i, out) in samples.chunks_mut(194).enumerate() {
+            if i == 13 {
+                let played = p.consumed();
+                p.pause().unwrap();
+                let mut quiet = [1.; 16];
+                r.fill(&mut quiet, 44100, 2, |v| v);
+                assert_eq!(quiet, [0.; 16]);
+                assert_eq!(p.consumed(), played);
+                r.prepare_rate(44_100).unwrap();
+                p.resume().unwrap();
+            }
+            r.fill(out, 44100, 2, |v| v);
+        }
+        assert_eq!(p.consumed(), 4800);
+        assert_eq!(p.missing(), 0);
+        for (i, &[l, r]) in samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .enumerate()
+            .take(4300)
+            .skip(100)
+        {
+            let expected = (std::f64::consts::TAU * 18_500. * i as f64 / 44_100.).sin() as f32;
+            assert!((l - expected).abs() < 0.001 && r == -l);
+        }
+    }
+
+    #[test]
+    fn device_rate_changes_keep_filter_lookahead_and_do_not_acknowledge_it_early() {
+        let (mut p, mut r) = Pipe::new(100);
+        let mut buf = p.reserve().unwrap();
+        for i in 0..96 {
+            buf.extend([i as f32 / 100.; 2]);
+        }
+        p.send(buf).unwrap();
+        assert!(r.prepare_rate(0).is_err());
+        r.prepare_rate(96_000).unwrap();
+        r.fill(&mut [0.; 4 * 40], 96_000, 2, |v| v);
+        assert_eq!(p.consumed(), 40);
+        r.prepare_rate(RATE).unwrap();
+        let mut tail = [0.; 56 * 2];
+        r.fill(&mut tail, RATE, 2, |v| v);
+        for (i, frame) in tail.as_chunks::<2>().0.iter().enumerate() {
+            assert_eq!(*frame, [(i + 40) as f32 / 100.; 2]);
+        }
+        assert_eq!(p.queued(), 0);
+        assert_eq!(p.missing(), 0);
+    }
+
     #[test]
     fn callbacks_span_block_boundaries_even_at_another_device_rate() {
         let (mut p, mut r) = Pipe::new(100);

@@ -365,7 +365,8 @@ impl Package {
         if !meta.is_file()
             || meta.len() == 0
             || meta.len() > 256 * 1024 * 1024
-            || (fmt != Format::Encoded && (meta.len() > 24 * 1024 * 1024 || meta.len() % 2 != 0))
+            || (matches!(fmt, Format::Pcm | Format::Prepared)
+                && (meta.len() > 24 * 1024 * 1024 || meta.len() % 2 != 0))
         {
             return Err(Error::Missing);
         }
