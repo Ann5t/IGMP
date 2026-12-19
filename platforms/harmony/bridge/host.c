@@ -9,6 +9,7 @@ extern int igmp_set_window(const char *);
 extern int igmp_present(int,int,float);
 extern int igmp_action(int);
 extern int igmp_touch(int,float,float);
+extern int igmp_insets(float,float,float,float);
 extern char *igmp_events(void);
 extern void igmp_free(char *);
 extern int igmp_delay(void);
@@ -105,11 +106,11 @@ static napi_value target(napi_env env, napi_callback_info info) {
         return number(env, -1);
     return number(env, igmp_set_window(id));
 }
-static int triples(napi_env env, napi_callback_info info, double v[3]) {
-    napi_value args[3];
-    size_t count = 3;
-    if (napi_get_cb_info(env, info, &count, args, NULL, NULL) || count != 3) return 0;
-    for (int i = 0; i < 3; ++i) {
+static int numbers(napi_env env, napi_callback_info info, double *v, size_t n) {
+    napi_value args[4];
+    size_t count = n;
+    if (n > 4 || napi_get_cb_info(env, info, &count, args, NULL, NULL) || count != n) return 0;
+    for (size_t i = 0; i < n; ++i) {
         if (napi_get_value_double(env, args[i], v + i) || !isfinite(v[i]) || fabs(v[i]) > 65536)
             return 0;
     }
@@ -117,11 +118,16 @@ static int triples(napi_env env, napi_callback_info info, double v[3]) {
 }
 static napi_value paint(napi_env env, napi_callback_info info) {
     double v[3];
-    return number(env, triples(env, info, v) ? igmp_present((int)v[0], (int)v[1], (float)v[2]) : -1);
+    return number(env, numbers(env, info, v, 3) ? igmp_present((int)v[0], (int)v[1], (float)v[2]) : -1);
 }
 static napi_value touch(napi_env env, napi_callback_info info) {
     double v[3];
-    return number(env, triples(env, info, v) ? igmp_touch((int)v[0], (float)v[1], (float)v[2]) : 0);
+    return number(env, numbers(env, info, v, 3) ? igmp_touch((int)v[0], (float)v[1], (float)v[2]) : 0);
+}
+static napi_value insets(napi_env env, napi_callback_info info) {
+    double v[4];
+    return number(env, numbers(env, info, v, 4)
+        ? igmp_insets((float)v[0], (float)v[1], (float)v[2], (float)v[3]) : 0);
 }
 static napi_value command(napi_env env, napi_callback_info info) {
     napi_value arg;
@@ -148,7 +154,7 @@ static napi_value init(napi_env env, napi_value exports) {
         {.utf8name="setup", .method=setup}, {.utf8name="surface", .method=target},
         {.utf8name="render", .method=paint}, {.utf8name="touch", .method=touch},
         {.utf8name="command", .method=command}, {.utf8name="events", .method=events},
-        {.utf8name="delay", .method=delay},
+        {.utf8name="delay", .method=delay}, {.utf8name="insets", .method=insets},
     };
     if (napi_define_properties(env, exports, sizeof methods / sizeof methods[0], methods)) return NULL;
     return exports;

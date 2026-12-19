@@ -77,6 +77,10 @@ extern "C" fn igmp_action(code: i32) -> i32 {
     with_host(0, |h| i32::from(h.dispatch(code)))
 }
 #[unsafe(no_mangle)]
+extern "C" fn igmp_insets(left: f32, top: f32, right: f32, bottom: f32) -> i32 {
+    with_host(0, |h| i32::from(h.surface.insets(left, top, right, bottom)))
+}
+#[unsafe(no_mangle)]
 extern "C" fn igmp_touch(k: i32, x: f32, y: f32) -> i32 {
     with_host(0, |h| i32::from(h.surface.touch(k, x, y)))
 }

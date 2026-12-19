@@ -55,7 +55,7 @@ python -B tools/runtime_notices.py android --soundscapes ../IGMP-Soundscapes --o
 pwsh -File tools/android-preview.ps1 -Bundled -Notices out/android-notices.zip
 ```
 
-**HarmonyOS** 面向 ARM64 手机和平板的[本机试听工程](platforms/harmony/README.md)使用同一份预览目录。原生版包名为 `dev.igmp.harmony`，可与 Android 预览版区分。生成的 HAP 未签名，请用 DevEco Studio 绑定测试设备。同一包名和签名的原生版已在一台真机上升级到 0.1.21.2，保留数据并继续播放 Minecraft。锁屏长听和耗电仍待验证。
+**HarmonyOS** 面向 ARM64 手机和平板的[本机试听工程](platforms/harmony/README.md)使用同一份预览目录。原生版包名为 `dev.igmp.harmony`，可与 Android 预览版区分。脚本生成未签名 HAP，请用 DevEco Studio 绑定测试设备。升级时沿用原签名和声景库公钥。0.1.22.1 增加了屏幕边缘避让、设置页拖动与后台绘图缓冲释放。锁屏长听和耗电仍待验证。
 
 ### 公开预览版
 

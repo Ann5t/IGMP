@@ -168,7 +168,7 @@ slint::slint! {
         in-out property<bool> dim-title;
         in-out property<int> drift;
         property<int> return-to:2;
-        property<length> settings-offset;
+        out property<length> settings-offset;
         in-out property<bool> keep-open:true;
         in-out property<bool> auto-open;
         in-out property<bool> dim;
@@ -272,8 +272,13 @@ slint::slint! {
                 width:100%;height:100%;image-fit:cover;source:root.still;
             }
             if root.accepted:Rectangle{
-                background:root.height<450px ? @linear-gradient(180deg,#050d1300 12%,#080b1675 48%,#080b16c9) :
-                    @linear-gradient(180deg,#050d1300 47%,#080b16bd);
+                y:parent.height - self.height;width:100%;
+                height:min(parent.height,root.edge + (root.narrow ? 172px : 112px));
+                background:@linear-gradient(180deg,#08121b00,#08121b76 68%,#08121b90);
+            }
+            if root.accepted && root.top-safe>0px:Rectangle{
+                y:0;width:100%;height:root.top-safe+12px;
+                background:@linear-gradient(180deg,#08121b72,#08121b00);
             }
         }
         if root.home && !root.hidden:TouchArea {
@@ -352,6 +357,7 @@ slint::slint! {
                     }
                     area:=ScrollView {
                         content-width:self.visible-width;vertical-stretch:1;
+                        mouse-drag-pan-enabled:root.mobile;
                         property<int> tab:root.page;
                         changed content-y=>{if(root.page==2){root.settings-offset=self.content-y;}}
                         changed tab=>{self.content-y=root.page==2 ? root.settings-offset : 0px;}

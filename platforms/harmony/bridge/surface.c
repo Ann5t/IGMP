@@ -19,7 +19,11 @@ static struct {
 } screen;
 
 int igmp_set_window(const char *id) {
-    if (screen.target) OH_NativeWindow_DestroyNativeWindow(screen.target);
+    if (screen.target) {
+        // Called on the UI thread, between frames with no outstanding slot.
+        OH_NativeWindow_CleanCache(screen.target);
+        OH_NativeWindow_DestroyNativeWindow(screen.target);
+    }
     free(screen.image);
     memset(&screen, 0, sizeof screen);
     if (!*id) return 0;

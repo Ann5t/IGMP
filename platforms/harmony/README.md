@@ -1,6 +1,6 @@
 # HarmonyOS 原生试听
 
-用一台 ARM64 鸿蒙手机或平板对比同一段声景的原生播放与安卓兼容环境。工程的最低版本设为 HarmonyOS 6.0（API 20）。首版已在一台手机上播放两个声景。升级到 0.1.21.2 后已在同一台手机上验证 Minecraft 前台播放。此工程仅供本机调试，公开预览版没有鸿蒙下载项。
+在 ARM64 鸿蒙手机或平板上对比同一段声景的原生播放与安卓兼容环境。最低系统版本为 HarmonyOS 6.0（API 20）。当前原生调试版为 0.1.22.1，需要为测试设备签名，公开预览版没有鸿蒙下载项。
 
 已经拿到生成的 DevEco 工程时，直接从[签名与运行](#签名与运行)开始。
 
@@ -33,10 +33,12 @@ python -B tools/harmony_preview.py --project "$HOME/Documents/IGMP-HarmonyOS" --
 
 ## 对比播放
 
-- **强音争霸** 默认播放合成示例。若有已获授权的[本地分轨](../../docs/S10使用与验证.md#本地分轨)，在「设置 → 从设备导入」多选生成的立体声 WAV 或旧版 PCM 文件，停止后重新打开声景。
+- **强音争霸** 默认播放合成示例。若有已获授权的[本地分轨](../../docs/S10使用与验证.md#本地分轨)，在「设置 → 从设备导入」多选文件，停止后重新打开声景。声景包第 9 版读取成对的 PCM，从第 10 版起也支持立体声 WAV。只升级播放器不会改变旧包的音源。
 - **Minecraft** 首次确认使用条件后按需联网获取游戏音频。
 
 用同一副耳机测试前台、回到桌面、锁屏、媒体键暂停与恢复、拔耳机和停止播放。遇到卡顿时记下时间、声景和前后台状态。
+
+0.1.22.1 中，风景延伸到系统栏下方，曲名和按钮避开屏幕开孔与手势区。横屏打开「设置」，从选项行向上滑到「关于」，再滑回顶部，检查拖动时是否误选。退到桌面会释放绘图缓冲，返回后重绘当前页面。这个过程不需要暂停音乐。
 
 在 DevEco 的 HiLog 里按标签 `IGMP` 过滤。打开音频时比较请求帧数和系统返回值，暂停或关闭时查看累计写入帧数和系统欠载次数。即使系统计数为零，应用也可能因队列暂时用尽而补入静音。两种情况可通过[播放日志](../../docs/开发版诊断.md)区分。
 
@@ -52,6 +54,7 @@ python -B tools/harmony_preview.py --project "$HOME/Documents/IGMP-HarmonyOS" --
 
 ```powershell
 cargo test --locked -p igmp-player --lib harmony_bursts
+cargo test --locked -p igmp-player --lib pause_and_interruption_capture
 node platforms/harmony/check.cjs
 $env:IGMP_TEST_HAP_LIBRARY = "$HOME/Documents/IGMP-HarmonyOS/entry/src/main/resources/rawfile/library"
 $env:IGMP_TEST_HAP_PIN = (Get-Content -Raw ../IGMP-Soundscapes/out/preview/public.hex).Trim()

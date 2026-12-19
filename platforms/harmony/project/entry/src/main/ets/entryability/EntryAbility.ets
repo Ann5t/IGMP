@@ -12,6 +12,7 @@ interface Action {
 
 export default class EntryAbility extends UIAbility {
   private win?: window.Window;
+  private immersive: boolean = false;
   private media?: Session;
   private zh: boolean = true;
   private visible: boolean = false;
@@ -27,6 +28,7 @@ export default class EntryAbility extends UIAbility {
       this.zh, () => this.update());
     AppStorage.setOrCreate('igmpBoot', result);
     AppStorage.setOrCreate('igmpFrame', 0);
+    AppStorage.setOrCreate('igmpForeground', false);
     AppStorage.setOrCreate('igmpPlaying', false);
     if (result === 0) { this.update(); }
   }
@@ -86,27 +88,83 @@ export default class EntryAbility extends UIAbility {
     this.load(stage);
   }
 
+  private updateInsets = (): void => {
+    const win = this.win;
+    if (!win || !this.immersive || !this.visible) { return; }
+    const scale = win.getUIContext().vp2px(1);
+    if (!(scale > 0)) { return; }
+    let left = 0, top = 0, right = 0, bottom = 0;
+    // Window rectangles are physical pixels. The touch and layout space is vp.
+    // A cutout may overlap the status bar, so never add their heights.
+    for (const type of [window.AvoidAreaType.TYPE_SYSTEM, window.AvoidAreaType.TYPE_CUTOUT,
+      window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR]) {
+      try {
+        const area = win.getWindowAvoidArea(type);
+        left = Math.max(left, area.leftRect.width);
+        top = Math.max(top, area.topRect.height);
+        right = Math.max(right, area.rightRect.width);
+        bottom = Math.max(bottom, area.bottomRect.height);
+      } catch (_) { continue; }
+    }
+    player.insets(left / scale, top / scale, right / scale, bottom / scale);
+    AppStorage.setOrCreate('igmpFrame', ++this.generation);
+  };
+
   private async load(stage: window.WindowStage): Promise<void> {
+    let win: window.Window;
+    try { win = stage.getMainWindowSync(); }
+    catch (_) { console.error('IGMP window unavailable'); return; }
+    this.win = win;
+    let fullscreen = false;
     try {
-      this.win = stage.getMainWindowSync();
-      await this.win.setWindowLayoutFullScreen(false);
+      await win.setWindowLayoutFullScreen(true);
+      if (this.win !== win) { return; }
+      fullscreen = true;
+      await win.setWindowSystemBarProperties({
+        statusBarColor: '#00000000', navigationBarColor: '#00000000',
+        statusBarContentColor: '#FFFFFF', navigationBarContentColor: '#FFFFFF'
+      });
     } catch (_) { console.warn('IGMP default window layout'); }
-    try { await stage.loadContent('pages/Index'); }
-    catch (_) { console.error('IGMP page unavailable'); }
+    if (this.win !== win) { return; }
+    try {
+      await stage.loadContent('pages/Index');
+      if (this.win !== win) { return; }
+    } catch (_) { console.error('IGMP page unavailable'); return; }
+    if (!fullscreen) { player.insets(0, 0, 0, 0); return; }
+    this.immersive = true;
+    try {
+      win.on('avoidAreaChange', this.updateInsets);
+      win.on('windowSizeChange', this.updateInsets);
+      win.setWindowBackgroundColor('#162634');
+    } catch (_) { console.warn('IGMP window events unavailable'); }
+    this.updateInsets();
   }
   onForeground(): void {
     this.visible = true;
     player.command(7);
+    this.updateInsets();
+    AppStorage.setOrCreate('igmpForeground', true);
     this.update();
   }
   onBackground(): void {
     this.visible = false;
+    AppStorage.setOrCreate('igmpForeground', false);
     player.command(6);
     this.keepAwake(false);
   }
-  onWindowStageDestroy(): void { this.dim = false; this.win = undefined; }
+  onWindowStageDestroy(): void {
+    this.dim = false;
+    this.immersive = false;
+    const win = this.win;
+    this.win = undefined;
+    try {
+      win?.off('avoidAreaChange', this.updateInsets);
+      win?.off('windowSizeChange', this.updateInsets);
+    } catch (_) { console.warn('IGMP window already closed'); }
+  }
   onDestroy(): void {
     this.visible = false;
+    AppStorage.setOrCreate('igmpForeground', false);
     AppStorage.setOrCreate('igmpPlaying', false);
     player.command(4);
     this.media?.close();

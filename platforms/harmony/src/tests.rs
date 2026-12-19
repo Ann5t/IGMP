@@ -115,6 +115,32 @@ fn screen(h: &mut Host, name: &str, w: u32, height: u32) {
     }
 }
 
+fn scroll_settings(h: &mut Host) {
+    assert!(h.surface.insets(35., 0., 0., 12.));
+    assert!(!h.surface.insets(0., f32::NAN, 0., 0.));
+    assert_eq!(h.surface.view.get_left_safe(), 35.);
+    h.surface.view.set_panel(2);
+    screen(h, "settings", 800, 360);
+    assert_eq!(h.surface.view.get_settings_offset(), 0.);
+    // Dispatch exactly the pointer sequence used by the HarmonyOS bridge.
+    // Start on an actionable row. Scrolling must not select that row.
+    h.surface.touch(0, 400., 240.);
+    for y in [225., 195., 165., 135., 105., 80.] {
+        h.surface.touch(1, 400., y);
+        h.surface.drain();
+    }
+    h.surface.touch(2, 400., 80.);
+    screen(h, "scrolled", 800, 360);
+    assert_eq!(h.surface.view.get_panel(), 2);
+    assert!(h.surface.view.get_settings_offset() < -60.);
+    assert!(h.surface.insets(0., 35., 0., 12.));
+    screen(h, "portrait-settings", 390, 844);
+    assert_eq!(h.surface.view.get_left_safe(), 0.);
+    assert_eq!(h.surface.view.get_top_safe(), 35.);
+    assert!(h.dispatch(8));
+    assert!(h.surface.insets(0., 0., 0., 0.));
+}
+
 // Uses the same packaged catalog and player code, with a simulated, muted
 // hardware sink. It cannot establish native system audio or battery behavior.
 #[test]
@@ -184,6 +210,7 @@ fn bundled_playback_and_controls() {
     assert!(h.dispatch(7));
     assert!(h.dispatch(5));
     until(&mut h, &audio, |s| s.phase == Phase::Paused);
+    scroll_settings(&mut h);
     for _ in 0..5 {
         h.dispatch(1);
         h.dispatch(2);
@@ -258,17 +285,20 @@ fn bundled_playback_and_controls() {
     h.surface.view.invoke_choose(1, 0);
     until(&mut h, &audio, |s| s.playing());
     let mut native = 0;
+    let mut legacy = 0;
     for _ in 0..30 {
-        native += audio
-            .pull(480)
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .filter(|p| p[0] < -50 && p[1] > 50)
-            .count();
+        for [l, r] in audio.pull(480).as_chunks::<2>().0 {
+            native += usize::from(*l < -50 && *r > 50);
+            legacy += usize::from(*l > 50 && *r < -50);
+        }
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(native > 5_000, "imported WAV frames: {native}");
+    if items[1].revision == 9 {
+        // Upgrading the player alone must preserve the previous PCM-only pack.
+        assert!(legacy > 5_000 && native == 0, "r9 PCM frames: {legacy}");
+    } else {
+        assert!(native > 5_000, "imported WAV frames: {native}");
+    }
     h.dispatch(4);
     until(&mut h, &audio, |s| s.phase == Phase::Idle);
     assert!(!h.dispatch(999));

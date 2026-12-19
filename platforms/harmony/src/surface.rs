@@ -106,18 +106,35 @@ impl Surface {
         platform::duration_until_next_timer_update()
             .map_or(-1, |t| t.as_millis().clamp(1, i32::MAX as u128) as i32)
     }
+    pub fn insets(&self, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+        if ![left, top, right, bottom]
+            .iter()
+            .all(|n| (0.0..=8192.0).contains(n))
+        {
+            return false;
+        }
+        self.view.set_left_safe(left);
+        self.view.set_top_safe(top);
+        self.view.set_right_safe(right);
+        self.view.set_bottom_safe(bottom);
+        true
+    }
     pub fn touch(&self, kind: i32, x: f32, y: f32) -> bool {
         let position = LogicalPosition::new(x, y);
         let button = PointerEventButton::Left;
         self.window.dispatch_event(match kind {
             0 => WindowEvent::PointerPressed { position, button },
             1 => WindowEvent::PointerMoved { position },
-            2 => WindowEvent::PointerReleased { position, button },
-            3 => {
+            2 | 3 => {
                 self.window.dispatch_event(WindowEvent::PointerReleased {
-                    position: LogicalPosition::new(-100., -100.),
+                    position: if kind == 2 {
+                        position
+                    } else {
+                        LogicalPosition::new(-100., -100.)
+                    },
                     button,
                 });
+                // A lifted finger must not leave the last control hovered.
                 WindowEvent::PointerExited
             }
             _ => return false,

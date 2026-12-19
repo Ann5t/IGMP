@@ -9,11 +9,16 @@ class Frame extends FrameCallback {
 }
 
 class CanvasController extends XComponentController {
+  private activeId: string = '';
   ready: (id: string) => void = () => {};
   resized: (rect: SurfaceRect) => void = () => {};
-  onSurfaceCreated(id: string): void { this.ready(id); }
-  onSurfaceChanged(_id: string, rect: SurfaceRect): void { this.resized(rect); }
-  onSurfaceDestroyed(_id: string): void { this.ready(''); }
+  onSurfaceCreated(id: string): void { this.activeId = id; this.ready(id); }
+  onSurfaceChanged(id: string, rect: SurfaceRect): void {
+    if (id === this.activeId) { this.resized(rect); }
+  }
+  onSurfaceDestroyed(id: string): void {
+    if (id === this.activeId) { this.activeId = ''; this.ready(''); }
+  }
 }
 
 @Entry
@@ -21,6 +26,7 @@ class CanvasController extends XComponentController {
 struct Index {
   @StorageProp('igmpBoot') boot: number = 0;
   @StorageProp('igmpFrame') @Watch('request') update: number = 0;
+  @StorageProp('igmpForeground') @Watch('syncDisplay') foreground: boolean = false;
   @State message: string = '';
   private canvas: CanvasController = new CanvasController();
   private widthPx: number = 0;
@@ -31,6 +37,7 @@ struct Index {
   private current: number = -1;
   private epoch: number = 0;
   private visible: boolean = true;
+  private connected: boolean = false;
   private waiting: boolean = false;
 
   aboutToAppear(): void {
@@ -42,11 +49,13 @@ struct Index {
     this.canvas.resized = (rect: SurfaceRect) => this.resize(rect);
   }
   private connect(): void {
-    if (!this.surfaceId) { return; }
+    if (!this.surfaceId || !this.visible || !this.foreground) { return; }
+    this.connected = false;
     if (player.surface(this.surfaceId) < 0) {
       this.message = '连接屏幕失败，点此重试 · Retry';
       return;
     }
+    this.connected = true;
     this.resize(this.canvas.getXComponentSurfaceRect());
   }
   private resize(rect: SurfaceRect): void {
@@ -56,7 +65,7 @@ struct Index {
     this.message = '';
     this.request();
   }
-  private sleep(): void {
+  private disconnect(): void {
     clearTimeout(this.timer);
     this.epoch++;
     this.waiting = false;
@@ -64,15 +73,22 @@ struct Index {
       player.touch(3, 0, 0);
       this.current = -1;
     }
+    if (this.connected) {
+      this.connected = false;
+      player.surface('');
+    }
+  }
+  private syncDisplay(): void {
+    if (!this.visible || !this.foreground) { this.disconnect(); }
+    else if (!this.connected) { this.connect(); }
   }
   private detach(): void {
-    this.sleep();
+    this.disconnect();
     this.surfaceId = '';
-    player.surface('');
   }
   aboutToDisappear(): void { this.detach(); }
-  onPageShow(): void { this.visible = true; this.request(); }
-  onPageHide(): void { this.visible = false; this.sleep(); }
+  onPageShow(): void { this.visible = true; this.syncDisplay(); }
+  onPageHide(): void { this.visible = false; this.syncDisplay(); }
   onBackPress(): boolean {
     const used = player.command(8) !== 0;
     this.request();
@@ -89,7 +105,7 @@ struct Index {
     return false;
   }
   private send(e: TouchEvent): void {
-    if (!this.visible) { return; }
+    if (!this.connected) { return; }
     if (e.type === TouchType.Cancel) {
       if (this.current >= 0) { player.touch(3, 0, 0); }
       this.current = -1;
@@ -107,7 +123,7 @@ struct Index {
     }
   }
   private request(): void {
-    if (!this.visible || this.waiting || !this.surfaceId || this.widthPx < 1 || this.heightPx < 1 ||
+    if (!this.connected || this.waiting || this.widthPx < 1 || this.heightPx < 1 ||
       this.message.length || this.boot !== 0) { return; }
     clearTimeout(this.timer);
     this.waiting = true;
@@ -115,7 +131,7 @@ struct Index {
     this.getUIContext().postFrameCallback(new Frame(() => {
       if (this.epoch !== epoch) { return; }
       this.waiting = false;
-      if (!this.visible || !this.surfaceId || this.widthPx < 1 || this.heightPx < 1) { return; }
+      if (!this.connected || this.widthPx < 1 || this.heightPx < 1) { return; }
       const result = player.render(this.widthPx, this.heightPx, this.getUIContext().vp2px(1));
       if (result === 2 && ++this.retries <= 30) { this.request(); return; }
       if (result < 0 || result === 2) {
@@ -130,7 +146,7 @@ struct Index {
 
   build() {
     Stack() {
-      if (this.boot === 0) {
+      if (this.boot === 0 && this.foreground) {
         XComponent({id: 'igmp', type: XComponentType.TEXTURE, controller: this.canvas})
           .width('100%').height('100%').renderFit(RenderFit.TOP_LEFT).backgroundColor('#162634')
           .onTouch((event: TouchEvent) => this.send(event))

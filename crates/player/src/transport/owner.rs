@@ -491,6 +491,7 @@ impl Owner {
     }
     fn pause(&mut self, system: bool) {
         self.abort();
+        let was_playing = !self.paused && self.active.is_some();
         self.paused = true;
         if let Some(d) = &mut self.active {
             if let Err(e) = d.update_clock() {
@@ -503,6 +504,11 @@ impl Owner {
             }
         }
         self.save();
+        // Capture the final partial interval even when the OS suspends us
+        // immediately after a pause. Repeated pause commands add no sample.
+        if was_playing {
+            self.snapshot_metrics("health");
+        }
         self.log(if system { "interrupt" } else { "pause" }, json!(0));
     }
     fn resume(&mut self) -> Result<()> {
@@ -846,6 +852,59 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_and_interruption_capture_the_last_interval_once() {
+        let (lab, session) = crate::session::handoff_tests::late_track();
+        let logs = lab.temp.path().join("log");
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut owner = Owner::new(
+            lab.store.clone(),
+            Profile::default(),
+            Journal::open(&logs).unwrap(),
+            Box::new(|_| panic!("no device needed")),
+            Mailbox {
+                tx,
+                owner: thread::current(),
+            },
+            true,
+        );
+        owner.active = Some(Deck::new(session));
+        owner.commit().unwrap();
+        owner.command(Command::Play).unwrap();
+        owner.command(Command::Pause).unwrap();
+        owner.command(Command::Pause).unwrap();
+        owner.command(Command::Play).unwrap();
+        owner.command(Command::Interrupt).unwrap();
+        let journal = std::fs::read_dir(logs)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .unwrap();
+        let entries: Vec<serde_json::Value> = std::fs::read_to_string(journal)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let events: Vec<_> = entries
+            .iter()
+            .map(|row| row["event"].as_str().unwrap())
+            .collect();
+        assert!(
+            events.ends_with(&["health", "pause", "pause", "resume", "health", "interrupt"]),
+            "{events:?}"
+        );
+        for row in entries.iter().filter(|row| row["event"] == "health") {
+            for key in [
+                "consumed",
+                "missing_frames",
+                "device_underruns",
+                "max_callback_frames",
+            ] {
+                assert!(row["value"][key].is_u64(), "{key}");
+            }
+        }
+    }
 
     #[test]
     fn explicit_play_and_next_recheck_only_network_failures_once() {
