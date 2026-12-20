@@ -112,7 +112,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let use_tray = args.data.is_none() && !args.muted;
     #[cfg(windows)]
-    if use_tray && tray::restore_existing() {
+    if use_tray && tray::restore_existing(args.offline)? {
         return Ok(());
     }
     let data = args.data.or_else(home).ok_or("no data directory")?;

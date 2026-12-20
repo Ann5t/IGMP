@@ -15,8 +15,9 @@ fn watch_assets(view: slint::Weak<Lab>) {
     }
 }
 pub fn launch(tx: mpsc::Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
+    let offline = std::env::args().any(|a| a == "--offline");
     #[cfg(windows)]
-    if !profile::lab() && crate::tray::restore_existing() {
+    if !profile::lab() && crate::tray::restore_existing(offline)? {
         return Ok(());
     }
     let window = Lab::new()?;
@@ -26,7 +27,7 @@ pub fn launch(tx: mpsc::Sender<Cmd>, rx: Receiver<Cmd>) -> Result<()> {
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_license_text(include_str!("../../../LICENSE").into());
     window.set_accepted(profile::lab() || profile::read("notice-v1") == Some(1));
-    window.set_offline(std::env::args().any(|a| a == "--offline"));
+    window.set_offline(offline);
     if !profile::lab() {
         restore_rules(&window, profile::rules().into());
         window.set_nature(profile::read("nature") != Some(0));

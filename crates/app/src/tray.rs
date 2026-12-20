@@ -17,14 +17,22 @@ const CLICK: u32 = WM_APP + 12;
 pub struct Tray {
     pub(super) hwnd: HWND,
 }
-pub fn restore_existing() -> bool {
+pub fn restore_existing(offline: bool) -> Result<bool, &'static str> {
     // Only contact a previous IGMP tray window in this interactive desktop.
     unsafe {
         let hwnd = FindWindowW(crate::ui::TRAY_CLASS, w!("IGMP.Tray"));
         if hwnd.is_null() {
-            return false;
+            return Ok(false);
         }
-        PostMessageW(hwnd, CLICK, 0, WM_LBUTTONUP as isize) != 0
+        if offline {
+            return Err(
+                "已有 IGMP 正在运行，可能仍在联网。请先从系统托盘退出，再用 --offline 启动。\nIGMP is already running and may still be online. Exit IGMP from the system tray, then restart with --offline.",
+            );
+        }
+        if PostMessageW(hwnd, CLICK, 0, WM_LBUTTONUP as isize) == 0 {
+            return Err("无法唤起已运行的 IGMP。\nCould not restore the running IGMP window.");
+        }
+        Ok(true)
     }
 }
 fn icon(hwnd: HWND) -> NOTIFYICONDATAW {
