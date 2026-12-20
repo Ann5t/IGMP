@@ -2,6 +2,12 @@
 
 [统一架构与分工](docs/统一架构规划.md) · [已实现的接口](docs/声景接口第一版.md) · [本机验证](results/公共接口验收.md)
 
+## 第一次参与
+
+遇到无声、卡顿或安装失败，可以先在 [Issues](https://github.com/Ann5t/IGMP/issues) 查找相同现象。请附上 IGMP 版本、平台、声景、音频来源和最少复现步骤。蓝牙断连后无声时，写明切换前后的输出设备。公开报告中请隐去用户名和本地路径，不要附完整日志、音频或密钥。
+
+准备修改代码时，从 `main` 创建分支。可以只改一处说明，也可以先修一个能复现的小问题。向 `main` 提交拉取请求，说明原来的表现、改动后听到或看到什么、在哪些设备上试过。模拟器结果请单独注明。
+
 ## 改动放在哪儿
 
 | 修改内容 | 仓库与入口 |
@@ -12,19 +18,17 @@
 | Minecraft Java 版 | IGMP-Soundscapes 的 `packs/minecraft-java/`，包含世界、环境、调度、曲池、版本、声明和风景 |
 | 云顶之弈 S10 | IGMP-Soundscapes 的 `packs/tft-set10/`，包含对局、声部选择、同步点、试听分轨和舞台 |
 
-在工作目录先运行 `git status --short --branch` 和 `git worktree list`。两个会话分别用自己的工作树和 `--data` 目录。日常只改负责的包，独立提交。共享工具、依赖、平台或协议变更单列，并说明缺少的通用能力、对旧包的影响和两个声景的验证结果。
-
-保留 `crates/core`、`igmp-legacy` 及 `platforms/android` 作为旧行为对照。新增游戏规则落在声景库。播放器界面、回调、媒体栏、设备适配均不能根据游戏名、曲名或游戏版本编码选择行为。
+界面、回调、媒体栏和设备适配只读取通用状态，不能根据游戏名、曲名或游戏版本选择行为。`crates/core`、`igmp-legacy` 和 `platforms/android` 保留作旧行为对照。新客户端的风景由声景包提供，`crates/app/art/` 里的横竖屏背景仍供旧入口使用。
 
 ## 两条声景开发线
 
-两个日常分支都在 IGMP-Soundscapes 仓库。`codex/minecraft` 只改 `packs/minecraft-java/`，`codex/tft-s10` 只改 `packs/tft-set10/`。分支名相同也要先用 `git rev-parse --show-toplevel` 确认仓库。两个工作树分别运行 `python -B tools/verify.py --player <同一份播放器源码>`，各自维护试听目录与进度。
+改游戏规则时，请到 [Minecraft Java 版](https://github.com/Ann5t/IGMP-Soundscapes/tree/main/packs/minecraft-java) 或[强音争霸](https://github.com/Ann5t/IGMP-Soundscapes/tree/main/packs/tft-set10) 的目录提交。并行调试请分开工作树、构建输出与试听数据。按[声景验证步骤](https://github.com/Ann5t/IGMP-Soundscapes/blob/main/CONTRIBUTING.md#验证与交付)用同一份播放器分别测试。
 
-API 1 的消息和时钟语义由[协议样例](crates/protocol/tests/api_v1.rs)和[旧修订测试](crates/player/tests/updates.rs)约束。新增能力先证明早期的包与播放器仍能选择兼容修订，再更新最先需要该能力的声景。修改声景算法本身无需把逻辑搬回播放器。
+API 1 的消息和时钟语义由[协议样例](crates/protocol/tests/api_v1.rs)和[旧修订测试](crates/player/tests/updates.rs)约束。新增能力先证明早期的包与播放器仍能选择兼容修订，再更新最先需要该能力的声景。改动共享工具、依赖、平台或协议时请单独提交，说明对旧声景的影响和两款声景的验证结果。
 
 ## 本机检查
 
-需要 Rust stable、Python 3.11+ 和 Git。仅检查播放器时无需声景库。
+只修改文档时，运行第一条命令并检查 GitHub 渲染和链接。修改播放器代码时，请准备 Rust stable、Python 3.11+ 和 Git，运行下列检查。仅检查播放器无需声景库。
 
 ```sh
 python -X utf8 -B tools/source_check.py
