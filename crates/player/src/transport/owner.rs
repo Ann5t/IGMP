@@ -156,6 +156,31 @@ impl Owner {
                 }
             })
             .collect();
+        // Removal from discovery is separate from revocation. Only signed
+        // receipts for this profile can contribute an extra playable row.
+        for (id, installed) in &self.profile.installed {
+            if self.view.items.iter().any(|row| &row.id == id) {
+                continue;
+            }
+            if let Ok(offer) = self.store.offer(i, &self.profile, id, Target::Play) {
+                let r = offer.release();
+                self.view.items.push(Entry {
+                    id: id.clone(),
+                    title: r.title.clone(),
+                    revision: r.revision,
+                    bytes: r.download_bytes,
+                    installed: true,
+                    included: false,
+                    supported: true,
+                    update: false,
+                    rollback: installed.previous.is_some()
+                        && self
+                            .store
+                            .offer(i, &self.profile, id, Target::Rollback)
+                            .is_ok(),
+                });
+            }
+        }
         self.dirty = true;
     }
     fn refresh(&mut self) {
@@ -637,6 +662,16 @@ impl Owner {
                     self.background();
                 }
             }
+            Command::RetryAssets(id, revision) => {
+                if !self.trial
+                    && self.active.as_ref().is_some_and(|deck| {
+                        let r = deck.session.package().release();
+                        r.id == id && r.revision == revision
+                    })
+                {
+                    self.prefetch();
+                }
+            }
             Command::Retry => {
                 if self.view.loading.is_some() || self.view.consent.is_some() {
                     return Ok(());
@@ -905,6 +940,56 @@ mod tests {
                 assert!(row["value"][key].is_u64(), "{key}");
             }
         }
+    }
+
+    #[test]
+    fn retrying_missing_files_never_resumes_audio_or_retries_a_selection() {
+        let (lab, session) = crate::session::handoff_tests::late_track();
+        let current = session.package().release().clone();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut owner = Owner::new(
+            lab.store.clone(),
+            Profile::default(),
+            Journal::open(&lab.temp.path().join("log")).unwrap(),
+            Box::new(|_| panic!("asset retry opened a device")),
+            Mailbox {
+                tx,
+                owner: thread::current(),
+            },
+            true,
+        );
+        owner.active = Some(Deck::new(session));
+        owner.paused = true;
+        owner.assets = vec!["full".into()];
+        owner.view.problem = Some(Problem::Device);
+        let retry = Command::RetryAssets(current.id.clone(), current.revision);
+        owner
+            .command(Command::RetryAssets(
+                current.id.clone(),
+                current.revision + 1,
+            ))
+            .unwrap();
+        owner
+            .command(Command::RetryAssets("other".into(), current.revision))
+            .unwrap();
+        owner.trial = true;
+        owner.command(retry.clone()).unwrap();
+        assert_eq!(owner.fetch.ticket, 0);
+        owner.trial = false;
+        owner.command(retry.clone()).unwrap();
+        assert!(owner.paused && owner.view.problem == Some(Problem::Device));
+        assert_eq!(owner.fetch.ticket, 1);
+        owner.message(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        assert!(owner.view.progress.ready());
+        owner.selection = Some(Selection {
+            mode: Target::Update,
+            release: current,
+            pinned: false,
+        });
+        owner.command(retry).unwrap();
+        assert!(owner.selection.is_some() && owner.paused && owner.view.loading.is_none());
+        assert_eq!(owner.fetch.ticket, 2);
+        owner.message(rx.recv_timeout(Duration::from_secs(3)).unwrap());
     }
 
     #[test]

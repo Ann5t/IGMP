@@ -427,6 +427,42 @@ fn revoking_an_unconfirmed_update_restores_the_still_playable_session() {
 }
 
 #[test]
+fn a_delisted_install_stays_selectable_until_revoked() {
+    let lab = Lab::new();
+    let river = lab.release("river", 1, 0);
+    let sun = lab.release("sun", 1, 0);
+    lab.index(1, vec![river.clone(), sun.clone()]);
+    let h = Host::new(&lab.store);
+    let mut devices = vec![];
+    for id in ["river", "sun"] {
+        h.select(id);
+        let mut audio = h.device();
+        assert!(consume(&mut audio) > 0.);
+        devices.push(audio);
+        h.until(|s| s.current.as_ref().is_some_and(|c| c.id == id));
+    }
+    lab.publish(2, vec![sun.clone()], vec![]);
+    h.controller.send(Command::Refresh);
+    let s = h.until(|s| s.catalog_sequence == 2);
+    let saved = s
+        .items
+        .iter()
+        .find(|it| it.id == "river")
+        .expect("installed row");
+    assert!(saved.installed && saved.supported && !saved.update);
+    assert_eq!(saved.title, river.title);
+    h.controller
+        .send(Command::FromCatalog(2, saved.id.clone(), Target::Play));
+    let mut audio = h.device();
+    assert!(consume(&mut audio) > 0.);
+    h.until(|s| s.current.as_ref().is_some_and(|c| c.id == "river"));
+    lab.publish(3, vec![sun], vec![river.manifest.sha256]);
+    h.controller.send(Command::Refresh);
+    let s = h.until(|s| s.catalog_sequence == 3);
+    assert!(s.current.is_none() && !s.items.iter().any(|it| it.id == "river"));
+}
+
+#[test]
 fn a_delisted_first_install_cannot_use_another_packs_receipt() {
     use igmp_player::{Error, store::Cancel};
     let lab = Lab::new();

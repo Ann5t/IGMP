@@ -427,26 +427,16 @@ impl Store {
     fn adopt(&self, bytes: &[u8], index: Index, included: bool, cancel: &Cancel) -> Result<Index> {
         let _lock = self.0.refresh.lock().map_err(|_| Error::Cancelled)?;
         cancel.check()?;
-        if let Ok(current) = self.cached() {
+        let cached = self.cached();
+        if let Ok(current) = &cached {
             if included && current.catalog.sequence > index.catalog.sequence {
-                return Ok(current);
+                return cached;
             }
             if current.catalog.sequence > index.catalog.sequence
                 || (current.catalog.sequence == index.catalog.sequence
                     && current.receipt != index.receipt)
             {
                 return Err(Error::Integrity);
-            }
-            // A published (id, revision) pair is immutable.
-            for r in &index.catalog.releases {
-                if current
-                    .catalog
-                    .releases
-                    .iter()
-                    .any(|old| old.id == r.id && old.revision == r.revision && old != r)
-                {
-                    return Err(Error::Integrity);
-                }
             }
             if current
                 .catalog
@@ -457,12 +447,66 @@ impl Store {
                 return Err(Error::Integrity);
             }
             if current.receipt == index.receipt {
-                return Ok(current);
+                return cached;
             }
         }
+        self.check_revisions(cached.as_ref().ok(), &index, cancel)?;
         cancel.check()?;
         atomic(&self.root().join("catalog.json"), bytes)?;
         Ok(index)
+    }
+    /// A published pair stays immutable across gaps in discovery. This local
+    /// digest ledger can only reject changes. Only signed catalogs grant access.
+    fn check_revisions(
+        &self,
+        current: Option<&Index>,
+        next: &Index,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        const LIMIT: usize = 4 * 1024 * 1024;
+        let path = self.root().join("revisions.json");
+        let mut history: BTreeMap<String, String> = if path.try_exists()? {
+            serde_json::from_slice(&read_file(&path, LIMIT)?)?
+        } else {
+            BTreeMap::new()
+        };
+        let before = history.len();
+        let mut remember = |index: &Index| -> Result<()> {
+            for r in &index.catalog.releases {
+                let key = format!("{}:{}", r.id, r.revision);
+                let digest = hash(&serde_json::to_vec(r)?);
+                if *history.entry(key).or_insert_with(|| digest.clone()) != digest {
+                    return Err(Error::Integrity);
+                }
+            }
+            Ok(())
+        };
+        // On upgrade, signed receipts can predate the cached catalog.
+        let receipts = self.root().join("receipts");
+        if before == 0 && receipts.try_exists()? {
+            for entry in fs::read_dir(receipts)? {
+                cancel.check()?;
+                let id = entry?.file_name();
+                if let Some(id) = id.to_str()
+                    && let Ok(saved) = self.receipt(id)
+                {
+                    remember(&saved)?;
+                }
+            }
+        }
+        if let Some(current) = current {
+            remember(current)?;
+        }
+        remember(next)?;
+        if history.len() != before {
+            let data = serde_json::to_vec(&history)?;
+            if data.len() > LIMIT {
+                return Err(Error::Budget);
+            }
+            cancel.check()?;
+            atomic(&path, &data)?;
+        }
+        Ok(())
     }
     pub(crate) fn remember(
         &self,

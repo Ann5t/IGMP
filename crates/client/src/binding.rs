@@ -167,6 +167,12 @@ impl Bridge {
                     bridge.suspend(false);
                     return;
                 }
+                15 => {
+                    let Some(current) = bridge.shown().current else {
+                        return;
+                    };
+                    Command::RetryAssets(current.id, current.revision)
+                }
                 _ => return,
             };
             if code == 1 && !view.get_accepted() && !view.get_has_last() {

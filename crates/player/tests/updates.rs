@@ -164,6 +164,46 @@ fn terms_block_before_fetch_and_refresh_never_switches_an_installation() {
 }
 
 #[test]
+fn a_retired_revision_cannot_change_when_relisted_even_without_an_install() {
+    let lab = Lab::new();
+    let old = lab.release("island", 1, 0);
+    lab.index(1, vec![old.clone()]);
+    lab.index(2, vec![]);
+    lab.index(3, vec![lab.release("river", 1, 0)]);
+    let mut other = old.clone();
+    other.notice = lab.release("island", 1, 2).notice;
+    lab.publish(4, vec![other], vec![]);
+    assert!(matches!(
+        lab.store.refresh(&Cancel::default()),
+        Err(Error::Integrity)
+    ));
+    assert_eq!(lab.store.cached().unwrap().catalog().sequence, 3);
+    lab.index(4, vec![old, lab.release("island", 2, 1)]);
+}
+
+#[test]
+fn the_first_refresh_after_upgrade_compares_preexisting_signed_receipts() {
+    let lab = Lab::new();
+    let mut old = lab.release("river", 1, 0);
+    let first = lab.index(1, vec![old.clone()]);
+    lab.store
+        .offer(&first, &Profile::default(), "river", Target::Play)
+        .unwrap()
+        .prepare(None, &Cancel::default())
+        .unwrap();
+    lab.index(2, vec![]);
+    // Simulate upgrading a pre-ledger installation after a delisting.
+    fs::remove_file(lab.store.root().join("revisions.json")).unwrap();
+    old.title.en.push('!');
+    lab.publish(3, vec![old], vec![]);
+    assert!(matches!(
+        lab.store.refresh(&Cancel::default()),
+        Err(Error::Integrity)
+    ));
+    assert_eq!(lab.store.cached().unwrap().catalog().sequence, 2);
+}
+
+#[test]
 fn refuse_replays_signature_changes_and_content_substitution() {
     let lab = Lab::new();
     let v1 = lab.release("quiet", 1, 0);

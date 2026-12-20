@@ -433,7 +433,7 @@ slint::slint! {
                                 if root.credit!="":Text{text:root.credit;color:#f2daab;font-size:15px;wrap:word-wrap;}
                                 if root.detail!="":Text{text:root.detail;color:#c7ddcb;font-size:15px;wrap:word-wrap;}
                                 if root.progress!="":Text{text:root.progress;color:#b4cec6;font-size:14px;wrap:word-wrap;}
-                                if root.incomplete:Control{label:root.zh?"补齐资源":"Retry missing files";tapped=>{root.action(6,false);}}
+                                if root.incomplete:Control{label:root.zh?"补齐资源":"Retry missing files";tapped=>{root.action(15,false);}}
                                 HorizontalLayout{
                                     padding-top:9px;padding-bottom:7px;spacing:8px;
                                     Control {primary:true;label:root.next-text;tapped=>{root.action(3,false);root.panel=0;}}

@@ -45,6 +45,8 @@ pub enum Command {
     AutoOpen(bool),
     KeepOpen(bool),
     Portrait(bool),
+    /// Retry only the visible revision's files, without changing transport state.
+    RetryAssets(String, u32),
     Retry,
     Exit,
 }
