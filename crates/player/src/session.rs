@@ -143,10 +143,18 @@ struct Budget {
     last: u64,
 }
 impl Budget {
+    const CAPACITY: u64 = 3200;
+
+    fn full() -> Self {
+        Self {
+            credits: Self::CAPACITY,
+            last: 0,
+        }
+    }
     fn spend(&mut self, now: u64) -> Result<()> {
         // 20 events per second sustained with up to 64 burst credits. Short
         // legitimate weather deadlines can coincide with a cue or a user action.
-        self.credits = (self.credits + now.saturating_sub(self.last)).min(3200);
+        self.credits = (self.credits + now.saturating_sub(self.last)).min(Self::CAPACITY);
         self.last = now;
         self.credits = self.credits.checked_sub(50).ok_or(Error::Budget)?;
         Ok(())
@@ -187,6 +195,8 @@ pub struct Session {
     mixer: Mixer,
     due: Option<u64>,
     budget: Budget,
+    controls: Budget,
+    opened: Instant,
     state: Option<String>,
     display: Display,
     settings: Settings,
@@ -219,10 +229,9 @@ impl Session {
             logic,
             mixer: Mixer::new(rate),
             due: None,
-            budget: Budget {
-                credits: 3200,
-                last: 0,
-            },
+            budget: Budget::full(),
+            controls: Budget::full(),
+            opened: Instant::now(),
             state: state.clone(),
             display: Display {
                 title: Text::default(),
@@ -389,7 +398,18 @@ impl Session {
     fn event(&mut self, event: Event) -> Result<()> {
         self.cancel.check()?;
         let now_ms = self.elapsed_ms();
-        self.budget.spend(now_ms)?;
+        // Playback time freezes on pause. Host actions still earn credits in
+        // real time and must never consume the pack's next scheduled wake.
+        match &event {
+            Event::Next | Event::Change { .. } => {
+                self.controls
+                    .spend(self.opened.elapsed().as_millis() as u64)?;
+            }
+            // Checkpoints cannot schedule work. A missing file has at most
+            // one retry, charged to the event that requested the file.
+            Event::Checkpoint | Event::Unavailable { .. } => {}
+            _ => self.budget.spend(now_ms)?,
+        }
         let initial = matches!(event, Event::Open { .. });
         let checkpoint = matches!(event, Event::Checkpoint);
         let retry = matches!(event, Event::Unavailable { .. });
@@ -600,6 +620,30 @@ mod tests {
             assert!(split_credit(&mut line).is_empty());
             assert_eq!(line, plain);
         }
+    }
+
+    #[test]
+    fn paused_user_actions_and_checkpoints_leave_alarm_capacity_intact() {
+        let (_lab, mut s) = super::handoff_tests::late_track();
+        let frame = s.frame();
+        let credits = s.budget.credits;
+        for _ in 0..40 {
+            s.event(Event::Change {
+                settings: s.settings.clone(),
+            })
+            .unwrap();
+            s.checkpoint().unwrap();
+        }
+        assert_eq!(s.frame(), frame);
+        assert_eq!(s.budget.credits, credits);
+        s.controls.credits = 0;
+        s.opened -= std::time::Duration::from_millis(100);
+        s.event(Event::Change {
+            settings: s.settings.clone(),
+        })
+        .unwrap();
+        s.checkpoint().unwrap();
+        assert_eq!(s.frame(), frame);
     }
 
     #[test]
