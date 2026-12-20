@@ -27,16 +27,22 @@ import java.util.Locale;
 
 public final class Main extends NativeActivity {
     private static final int IMPORT = 17;
-    private File destination;
+    private static final String IMPORT_TARGET = "dev.igmp.preview.importTarget";
+    private String destination;
     private boolean dim;
     private boolean visible;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) destination = state.getString(IMPORT_TARGET);
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, () -> Host.action(Host.BACK));
         }
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (destination != null) state.putString(IMPORT_TARGET, destination);
     }
     @Override protected void onResume() {
         super.onResume();
@@ -62,7 +68,7 @@ public final class Main extends NativeActivity {
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(value))
                         .addCategory(Intent.CATEGORY_BROWSABLE));
                 } else if (operation == 2) {
-                    destination = new File(value);
+                    destination = ImportTarget.save(getNoBackupFilesDir(), new File(value));
                     Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
@@ -71,6 +77,7 @@ public final class Main extends NativeActivity {
                     display(operation == 3 && visible);
                 }
             } catch (ActivityNotFoundException | SecurityException unavailable) {
+                if (operation == 2) destination = null;
                 Toast.makeText(this, ((Host)getApplication()).zh ? "未找到可用的应用" : "No app available",
                     Toast.LENGTH_SHORT).show();
             }
@@ -103,31 +110,38 @@ public final class Main extends NativeActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        File root = destination;
+        if (request != IMPORT) return;
+        String target = destination;
         destination = null;
-        if (request != IMPORT || root == null || result != RESULT_OK || data == null) return;
+        if (result == RESULT_CANCELED) return;
+        Host host = (Host)getApplication();
+        boolean zh = host.zh;
+        String failure = zh ? "导入失败，请重新选择文件" : "Import failed. Select the files again.";
+        if (result != RESULT_OK || data == null || target == null) {
+            Toast.makeText(host, failure, Toast.LENGTH_SHORT).show();
+            return;
+        }
         ClipData list = data.getClipData();
         int total = list == null ? 1 : list.getItemCount();
-        boolean zh = ((Host)getApplication()).zh;
         new Thread(() -> {
             int copied = 0;
             for (int i = 0; i < total; ++i) {
                 Uri uri = list == null ? data.getData() : list.getItemAt(i).getUri();
-                if (copy(root, uri)) ++copied;
+                if (copy(host, target, uri)) ++copied;
             }
-            String summary = (zh ? "已导入 " : "Imported ") + copied + "/" + total;
-            runOnUiThread(() -> Toast.makeText(this, summary, Toast.LENGTH_SHORT).show());
+            String summary = copied == 0 ? failure : (zh ? "已导入 " : "Imported ") + copied + "/" + total;
+            host.main.post(() -> Toast.makeText(host, summary, Toast.LENGTH_SHORT).show());
         }, "igmp-import").start();
     }
 
-    private boolean copy(File root, Uri uri) {
+    private static boolean copy(Host host, String relative, Uri uri) {
         if (uri == null || !"content".equals(uri.getScheme())) return false;
         File stage = null;
         try {
-            if (!root.isDirectory() || !root.getCanonicalPath().startsWith(
-                    getNoBackupFilesDir().getCanonicalPath() + File.separator)) return false;
+            File root = ImportTarget.resolve(host.getNoBackupFilesDir(), relative);
+            if (root == null) return false;
             String name;
-            try (Cursor cursor = getContentResolver().query(uri,
+            try (Cursor cursor = host.getContentResolver().query(uri,
                     new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 if (cursor == null || !cursor.moveToFirst()) return false;
                 name = cursor.getString(0);
@@ -138,7 +152,7 @@ public final class Main extends NativeActivity {
             int limit = (raw ? 24 : 256) * 1024 * 1024;
             File target = new File(root, name);
             stage = File.createTempFile("import-", ".part", root);
-            try (InputStream input = getContentResolver().openInputStream(uri);
+            try (InputStream input = host.getContentResolver().openInputStream(uri);
                  OutputStream output = Files.newOutputStream(stage.toPath())) {
                 if (input == null) return false;
                 byte[] block = new byte[65536];

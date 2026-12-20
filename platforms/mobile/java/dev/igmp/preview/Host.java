@@ -75,9 +75,6 @@ public final class Host extends Application {
     boolean active() { return phase == PLAYING || phase == GAP; }
 
     public void update(int value, String track, String pack, boolean language) {
-        // Losing focus during a newer play request is avoided by doing the
-        // release in the same ordered stream as claim(), not on a later UI tick.
-        if (value == IDLE || value == PAUSED) releaseFocus();
         main.post(() -> {
             phase = value;
             title = track;

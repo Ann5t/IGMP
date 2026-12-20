@@ -62,6 +62,12 @@ impl Java {
         self.with(|env, target| env.call_method(target, name, "()Z", &[])?.z())
             .unwrap_or(false)
     }
+    fn release_focus(&self) {
+        self.with(|env, target| {
+            env.call_method(target, "releaseFocus", "()V", &[])?;
+            Ok(())
+        });
+    }
     fn system(&self, command: SystemAction) {
         let (code, value) = match command {
             SystemAction::Open(link) => (1, link),
@@ -126,7 +132,7 @@ impl From<&Snapshot> for Media {
             (String::new(), String::new())
         };
         let phase = match s.phase {
-            Phase::Idle if s.loading.is_some() => 1,
+            Phase::Idle | Phase::Paused if s.loading.is_some() => 1,
             Phase::Idle => 0,
             Phase::Playing => 2,
             Phase::Paused => 3,
@@ -195,6 +201,11 @@ impl Host {
         let mut last = None;
         let owner = Controller::start(store, open, app.flag("chinese"), move |s| {
             let info = Media::from(&s);
+            // A failed resume can claim focus and end in the same paused state.
+            // Keep this ordered with claim(), independent of notification changes.
+            if !s.playing() && s.loading.is_none() {
+                status.release_focus();
+            }
             if last.as_ref() != Some(&info) {
                 status.publish(&info);
                 last = Some(info);
@@ -280,5 +291,22 @@ pub extern "system" fn Java_dev_igmp_preview_Host_action(_: JNIEnv, _: JClass, c
             });
         }),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paused_switch_reports_preparing_until_interrupted() {
+        let mut snapshot = Snapshot {
+            phase: Phase::Paused,
+            loading: Some("next".into()),
+            ..Snapshot::default()
+        };
+        assert_eq!(Media::from(&snapshot).phase, 1);
+        snapshot.loading = None;
+        assert_eq!(Media::from(&snapshot).phase, 3);
     }
 }
