@@ -58,6 +58,7 @@ pub(super) struct Owner {
     portrait: bool,
     assets: Vec<String>,
     deferred: Vec<String>,
+    asset_problem: Option<Problem>,
     seen_events: u64,
     chosen_at: Instant,
     last_save: Instant,
@@ -107,6 +108,7 @@ impl Owner {
             portrait: false,
             assets: vec![],
             deferred: vec![],
+            asset_problem: None,
             seen_events: 0,
             chosen_at: Instant::now(),
             last_save: Instant::now(),
@@ -134,66 +136,53 @@ impl Owner {
     fn entries(&mut self) {
         let Some(i) = &self.index else { return };
         self.view.catalog_sequence = i.catalog().sequence;
-        self.view.items = i
+        let entry = |id: &str, listed: Option<&Release>| {
+            let offer = |mode| self.store.offer(i, &self.profile, id, mode).ok();
+            let installed = self.profile.installed.get(id);
+            let included = self.store.included(i, id);
+            let play = offer(Target::Play);
+            let available = installed
+                .map(|p| p.current.revision)
+                .or_else(|| included.map(|r| r.revision));
+            let update = available.and_then(|revision| {
+                offer(Target::Update).filter(|o| o.release().revision > revision)
+            });
+            // A listing can be newer but incompatible. Show the actual update
+            // or playable slot first, keeping unsupported rows for discovery.
+            let r = update
+                .as_ref()
+                .or(play.as_ref())
+                .map(Offer::release)
+                .or(listed)?;
+            Some(Entry {
+                id: id.to_owned(),
+                play_manifest: play.as_ref().map(|o| o.release().manifest.sha256.clone()),
+                title: r.title.clone(),
+                revision: r.revision,
+                bytes: r.download_bytes,
+                installed: installed.is_some(),
+                included: listed.is_some() && (self.view.local_library || included.is_some()),
+                supported: play.is_some(),
+                update: update.is_some(),
+                rollback: offer(Target::Rollback).is_some(),
+            })
+        };
+        let mut items: Vec<_> = i
             .catalog()
             .items()
-            .iter()
-            .map(|r| {
-                let installed = self.profile.installed.get(&r.id);
-                let included = self.store.included(i, &r.id);
-                let available = installed
-                    .map(|p| p.current.revision)
-                    .or_else(|| included.map(|p| p.revision));
-                let play_manifest = if installed.is_some() {
-                    self.store
-                        .offer(i, &self.profile, &r.id, Target::Play)
-                        .ok()
-                        .map(|offer| offer.release().manifest.sha256.clone())
-                } else {
-                    included
-                        .or_else(|| i.catalog().latest(&r.id))
-                        .map(|release| release.manifest.sha256.clone())
-                };
-                Entry {
-                    id: r.id.clone(),
-                    play_manifest,
-                    title: r.title.clone(),
-                    revision: r.revision,
-                    bytes: r.download_bytes,
-                    installed: installed.is_some(),
-                    included: self.view.local_library || included.is_some(),
-                    supported: i.catalog().allows(r),
-                    update: available.is_some_and(|v| v < r.revision),
-                    rollback: installed.is_some_and(|p| p.previous.is_some()),
-                }
-            })
+            .into_iter()
+            .filter_map(|r| entry(&r.id, Some(r)))
             .collect();
         // Removal from discovery is separate from revocation. Only signed
         // receipts for this profile can contribute an extra playable row.
-        for (id, installed) in &self.profile.installed {
-            if self.view.items.iter().any(|row| &row.id == id) {
-                continue;
-            }
-            if let Ok(offer) = self.store.offer(i, &self.profile, id, Target::Play) {
-                let r = offer.release();
-                self.view.items.push(Entry {
-                    id: id.clone(),
-                    play_manifest: Some(r.manifest.sha256.clone()),
-                    title: r.title.clone(),
-                    revision: r.revision,
-                    bytes: r.download_bytes,
-                    installed: true,
-                    included: false,
-                    supported: true,
-                    update: false,
-                    rollback: installed.previous.is_some()
-                        && self
-                            .store
-                            .offer(i, &self.profile, id, Target::Rollback)
-                            .is_ok(),
-                });
+        for id in self.profile.installed.keys() {
+            if !items.iter().any(|row| &row.id == id)
+                && let Some(saved) = entry(id, None)
+            {
+                items.push(saved);
             }
         }
+        self.view.items = items;
         self.dirty = true;
     }
     fn refresh(&mut self) {
@@ -359,6 +348,12 @@ impl Owner {
                     return;
                 }
                 s.set_effects(self.view.effects);
+                // Muting an effects-only opening can leave no output or
+                // wakeup to confirm a trial. Keep the current deck running.
+                if s.idle_frames().is_none() {
+                    self.failed_start(&Error::Invalid("empty opening"));
+                    return;
+                }
                 self.log(
                     "prepared",
                     json!({"ticket":ticket,"elapsed_ms":self.chosen_at.elapsed().as_millis()}),
@@ -393,6 +388,7 @@ impl Owner {
         self.view.problem = None;
         self.view.current = None;
         self.view.progress = Progress::default();
+        self.asset_problem = None;
         self.assets.clear();
         self.deferred.clear();
         self.fetch.restart();
@@ -428,6 +424,7 @@ impl Owner {
             return;
         }
         self.deferred.clear();
+        self.asset_problem = None;
         self.view.progress = Progress {
             total: self.assets.len(),
             ..Progress::default()
@@ -596,6 +593,7 @@ impl Owner {
         self.active = None;
         self.view.current = None;
         self.view.progress = Progress::default();
+        self.asset_problem = None;
         self.deferred.clear();
         self.paused = false;
         self.seen_events = 0;
@@ -785,10 +783,12 @@ impl Owner {
                 {
                     deck.session.asset_ready(&id);
                 }
-                if self.view.problem.is_none() && self.view.loading.is_none() && !self.trial {
-                    self.view.problem = problem;
-                }
                 if let Some(attempt) = completed_attempt {
+                    // A deferred pass checks network failures only. It cannot
+                    // clear a separate integrity failure while files are missing.
+                    if problem.is_some() || p.ready() {
+                        self.asset_problem = problem;
+                    }
                     let stats = self.store.stats();
                     self.log(
                         "prepared_resources",
@@ -877,7 +877,13 @@ impl Owner {
                 }
             }
             if self.dirty {
-                notify(self.view.clone());
+                // Selection and device errors take priority, even when a
+                // failed selection and a resource have the same error code.
+                let mut snapshot = self.view.clone();
+                if snapshot.loading.is_none() && snapshot.consent.is_none() {
+                    snapshot.problem = snapshot.problem.or(self.asset_problem);
+                }
+                notify(snapshot);
                 self.dirty = false;
             }
             if rx.is_empty() {

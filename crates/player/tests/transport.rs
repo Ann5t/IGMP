@@ -134,6 +134,52 @@ fn failed_device_before_confirmation_recovers_the_old_deck() {
 }
 
 #[test]
+fn muted_effects_only_opening_keeps_the_old_output_and_can_retry() {
+    let lab = Lab::new();
+    let mut rain = lab.release("rain", 2, 0);
+    let reply = serde_json::json!({"batches":[{"at_frame":0,"actions":[{
+        "op":"play","lane":"rain","choices":[{"asset":"song","gain":1.0}],
+        "mode":"loop","bus":"effects","offset_frames":0,"fade_frames":0,
+        "speed":1.0,"balance":[1.0,1.0]
+    }]}]})
+    .to_string();
+    let span = (16_u64 << 32) | reply.len() as u64;
+    let module = wat::parse_str(format!(
+        r#"(module
+            (memory (export "memory") 1)
+            (data (i32.const 16) "{}")
+            (func (export "igmp_input") (param i32) (result i32) i32.const 4096)
+            (func (export "igmp_step") (result i64) i64.const {span}))"#,
+        reply.replace('"', "\\\"")
+    ))
+    .unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(lab.location(&rain.manifest)).unwrap()).unwrap();
+    manifest["program"] = serde_json::json!({"type":"wasm","file":lab.blob(&module)});
+    rain.required = vec!["wasm-1".into(), "frames-1".into()];
+    rain.manifest = lab.blob(&serde_json::to_vec(&manifest).unwrap());
+    lab.index(1, vec![lab.release("lake", 1, 0), rain]);
+    let h = Host::new(&lab.store);
+    h.controller.send(Command::Effects(0));
+    h.select("lake");
+    let mut original = h.device();
+    let sample = consume(&mut original);
+    assert!(sample > 0.);
+    h.until(|s| s.playing());
+    h.select("rain");
+    let failed = h.until(|s| s.problem == Some(Problem::Program));
+    assert!(failed.loading.is_none() && failed.playing());
+    assert_eq!(failed.current.unwrap().id, "lake");
+    assert_eq!(consume(&mut original), sample);
+    assert!(h.outputs.try_recv().is_err());
+    h.controller.send(Command::Effects(100));
+    h.controller.send(Command::Retry);
+    let mut rain = h.device();
+    assert!(consume(&mut rain) > 0.);
+    h.until(|s| s.current.as_ref().is_some_and(|v| v.id == "rain") && s.problem.is_none());
+}
+
+#[test]
 fn losing_a_device_during_playback_requires_an_explicit_resume() {
     let lab = Lab::new();
     lab.index(1, vec![lab.release("a", 1, 0)]);
@@ -178,6 +224,58 @@ fn twenty_minute_rest_reopens_the_device_on_its_own() {
     host.controller.send(Command::Stop);
     host.until(|s| s.phase == Phase::Idle);
     println!("silence then automatic reopen: {delay:?}");
+}
+
+#[test]
+fn retry_assets_clears_only_the_prefetch_problem() {
+    for (failure, remaining) in [
+        (Problem::Integrity, None),
+        (Problem::Storage, None),
+        (Problem::Integrity, Some(Problem::Integrity)),
+        (Problem::Storage, Some(Problem::Device)),
+    ] {
+        let lab = Lab::new();
+        let mut lake = lab.release("lake", 1, 0);
+        let other = lab.release("other", 2, 1);
+        let samples = 512_i16.to_le_bytes().repeat(1024);
+        let extra = lab.blob(&samples);
+        let path = lab.location(&extra);
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(lab.location(&lake.manifest)).unwrap()).unwrap();
+        manifest["assets"]["extra"] = serde_json::json!({
+            "format":"pcm","source":{"type":"library","file":extra}
+        });
+        manifest["preload"] = serde_json::json!(["extra"]);
+        lake.manifest = lab.blob(&serde_json::to_vec(&manifest).unwrap());
+        if failure == Problem::Storage {
+            std::fs::remove_file(&path).unwrap();
+        } else {
+            std::fs::write(&path, b"corrupt").unwrap();
+        }
+        std::fs::write(lab.location(&other.manifest), b"bad manifest").unwrap();
+        lab.index(1, vec![lake, other]);
+        let h = Host::new(&lab.store);
+        h.select("lake");
+        let mut audio = h.device();
+        assert!(consume(&mut audio) > 0.);
+        let failed = h.until(|s| s.progress.missing == 1 && s.problem.is_some());
+        assert_eq!(failed.problem, Some(failure));
+        if remaining == Some(Problem::Device) {
+            audio.fault().signal();
+            h.until(|s| s.phase == Phase::Paused && s.problem == remaining);
+        } else if remaining == Some(Problem::Integrity) {
+            // A later selection can fail with the very same code.
+            h.select("other");
+            let ticket = h.until(|s| s.consent.is_some()).consent.unwrap().ticket;
+            h.controller.send(Command::Confirm(ticket));
+            h.until(|s| s.consent.is_none() && s.loading.is_none() && s.problem == remaining);
+        }
+        std::fs::write(&path, &samples).unwrap();
+        h.controller.send(Command::RetryAssets("lake".into(), 1));
+        let ready = h.until(|s| s.progress.ready());
+        assert_eq!(ready.problem, remaining);
+        assert_eq!(ready.current.unwrap().id, "lake");
+    }
 }
 
 #[test]
@@ -455,12 +553,42 @@ fn a_delisted_install_stays_selectable_until_revoked() {
     assert_eq!(saved.title, river.title);
     h.controller
         .send(Command::FromCatalog(2, saved.id.clone(), Target::Play));
+    let mut delisted = h.device();
+    assert!(consume(&mut delisted) > 0.);
+    h.until(|s| s.current.as_ref().is_some_and(|c| c.id == "river"));
+    h.select("sun");
+    let mut other = h.device();
+    assert!(consume(&mut other) > 0.);
+    h.until(|s| s.current.as_ref().is_some_and(|c| c.id == "sun"));
+    let mut future = lab.release("river", 2, 0);
+    future.api = 2;
+    future.title.en = "Future".into();
+    lab.publish(3, vec![sun.clone(), future.clone()], vec![]);
+    h.controller.send(Command::Refresh);
+    let s = h.until(|s| s.catalog_sequence == 3);
+    let saved = s.items.iter().find(|it| it.id == "river").unwrap();
+    assert!(saved.installed && saved.supported && !saved.update);
+    assert_eq!(saved.play_manifest.as_ref(), Some(&river.manifest.sha256));
+    assert_eq!(saved.title, river.title);
+    assert_eq!(saved.revision, 1);
+    h.controller
+        .send(Command::FromCatalog(3, saved.id.clone(), Target::Play));
     let mut audio = h.device();
     assert!(consume(&mut audio) > 0.);
     h.until(|s| s.current.as_ref().is_some_and(|c| c.id == "river"));
-    lab.publish(3, vec![sun], vec![river.manifest.sha256]);
+    lab.publish(
+        4,
+        vec![sun.clone(), future],
+        vec![river.manifest.sha256.clone()],
+    );
     h.controller.send(Command::Refresh);
-    let s = h.until(|s| s.catalog_sequence == 3);
+    let s = h.until(|s| s.catalog_sequence == 4);
+    let revoked = s.items.iter().find(|it| it.id == "river").unwrap();
+    assert!(!revoked.supported && !revoked.update && revoked.play_manifest.is_none());
+    assert!(s.current.is_none());
+    lab.publish(5, vec![sun], vec![river.manifest.sha256]);
+    h.controller.send(Command::Refresh);
+    let s = h.until(|s| s.catalog_sequence == 5);
     assert!(s.current.is_none() && !s.items.iter().any(|it| it.id == "river"));
 }
 
