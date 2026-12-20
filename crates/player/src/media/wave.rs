@@ -297,6 +297,94 @@ mod tests {
     }
 
     #[test]
+    fn paired_shots_share_the_last_partial_block_but_never_loop() {
+        use crate::media::{Format, Pcm, Request, WavePool};
+        use igmp_protocol::{Choice, Mode};
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("bridge.wav");
+        pcm(&path, 44_100, 24, 441);
+        let choice = Choice::new("bridge", 0.2);
+        let mut waves = WavePool::new();
+        let mut start = |mode| {
+            Request {
+                choices: std::slice::from_ref(&choice),
+                rate: 48_000,
+                speed: 1.,
+                offset: 0,
+                mode,
+                effects: false,
+                bed: None,
+            }
+            .prepared_pcm(&path, Format::Wave, &choice, &mut waves)
+            .unwrap()
+            .0
+        };
+        let mut a = start(Mode::Shot);
+        let mut b = start(Mode::Shot);
+        let mut looping = start(Mode::Loop);
+        assert!(matches!((&a, &b), (Pcm::Wave(l), Pcm::Wave(r)) if std::sync::Arc::ptr_eq(l,r)));
+        assert_eq!(waves.len(), 2);
+        drop(waves);
+        let mut reference = open(&path, 48_000, 0, false).unwrap();
+        for age in [0, 256, 480] {
+            let expected = reference.by_ref().take(512).collect::<Vec<_>>();
+            assert_eq!(a.frames(age, 256).flatten().collect::<Vec<_>>(), expected);
+            assert_eq!(b.frames(age, 256).flatten().collect::<Vec<_>>(), expected);
+        }
+        assert_eq!(looping.frames(0, 512).count(), 512);
+    }
+
+    #[test]
+    fn unmuted_file_loops_match_the_uninterrupted_position_across_wraps() {
+        use crate::media::{Format, Request};
+        use igmp_protocol::{Choice, Mode};
+        let d = tempfile::tempdir().unwrap();
+        let choice = Choice::new("water", 1.);
+        for format in [Format::Wave, Format::Pcm, Format::Encoded] {
+            let path = d.path().join("water.wav");
+            if format == Format::Pcm {
+                let raw: Vec<u8> = (0..331i16).flat_map(i16::to_le_bytes).collect();
+                std::fs::write(&path, raw).unwrap();
+            } else {
+                pcm(
+                    &path,
+                    if format == Format::Wave {
+                        44_100
+                    } else {
+                        48_000
+                    },
+                    16,
+                    4800,
+                );
+            }
+            let request = Request {
+                choices: std::slice::from_ref(&choice),
+                rate: 48_000,
+                speed: 1.,
+                offset: if format == Format::Encoded { 0 } else { 37 },
+                mode: Mode::Loop,
+                effects: true,
+                bed: None,
+            };
+            let open = || request.open(&path, format, &choice).unwrap().0;
+            let mut source = open();
+            let mut reference = open();
+            let expected: Vec<_> = reference.frames(0, 16_000).collect();
+            assert_eq!(expected.len(), 16_000);
+            assert_eq!(source.frames(0, 113).count(), 113);
+            for age in [10233, 15511] {
+                source.rejoin(age, request.rate).unwrap();
+                let actual: Vec<_> = source.frames(age, 67).collect();
+                assert_eq!(
+                    actual,
+                    expected[age as usize..][..67],
+                    "{format:?} at {age}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn last_lane_keeps_the_block_when_its_partner_fades_mid_render() {
         use super::super::{Pcm, WaveBlock};
         use std::sync::{Arc, Mutex};

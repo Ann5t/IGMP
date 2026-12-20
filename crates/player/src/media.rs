@@ -28,7 +28,7 @@ const PCM_RATE: u32 = 24000;
 const MAX_DECODES_PER_REQUEST: usize = 8;
 type Stream = Box<dyn Iterator<Item = f32> + Send>;
 
-pub(crate) type WavePool = BTreeMap<(String, u64), Arc<Mutex<WaveBlock>>>;
+pub(crate) type WavePool = BTreeMap<(String, u64, bool), Arc<Mutex<WaveBlock>>>;
 
 pub(crate) struct WaveBlock {
     input: Pcm,
@@ -306,8 +306,13 @@ fn loop_stream(mut file: File, rate: u32, speed: f32, age: u64) -> Result<Stream
     file.rewind()?;
     let mut decoder = create(file.try_clone()?)?;
     if let Some(duration) = duration {
-        let hz = (rate as f32 / speed).round() as f64;
-        let offset = std::time::Duration::from_secs_f64((age as f64 / hz) % duration.as_secs_f64());
+        let hz = u128::from(decoder.sample_rate().get());
+        let output = (rate as f32 / speed).round() as u128;
+        let length = (duration.as_secs_f64() * hz as f64).round() as u128;
+        // Seek inside the target frame. Rounding its left edge to whole
+        // nanoseconds can put the decoder one frame behind after unmuting.
+        let frame = (u128::from(age) * hz / output.max(1)) % length.max(1);
+        let offset = std::time::Duration::from_secs_f64((frame as f64 + 0.5) / hz as f64);
         if decoder.try_seek(offset).is_err() {
             // Some codecs do not support seeking. Restart without decoding
             // the full muted interval on the render thread.
@@ -536,13 +541,13 @@ impl Request<'_> {
         waves: &mut WavePool,
     ) -> Result<(Pcm, f32)> {
         if fmt != Format::Wave
-            || self.mode != Mode::Loop
+            || self.mode == Mode::Track
             || self.effects
             || !self.wave_compatible(c)
         {
             return self.open(path, fmt, c);
         }
-        let wave = match waves.entry((c.asset.clone(), self.offset)) {
+        let wave = match waves.entry((c.asset.clone(), self.offset, self.mode == Mode::Loop)) {
             Entry::Occupied(e) => e.get().clone(),
             Entry::Vacant(e) => {
                 let (input, _) = self.open(path, fmt, c)?;

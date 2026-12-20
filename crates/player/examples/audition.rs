@@ -66,6 +66,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+// The paired S10 opening uses gain 0.20 and a 125 ms linear fade.
+// Validate the complete second, including the interior of every render block.
+fn check_opening(block: &[f32], before: u64, rate: u32) -> Result<(), String> {
+    let fade = f64::from(rate) / 8.;
+    for (i, &[left, right]) in block.as_chunks::<2>().0.iter().enumerate() {
+        let frame = before + i as u64;
+        let level = (frame as f64 / fade).min(1.) as f32;
+        let near = |sample: f32, target: f32| (sample - target * level).abs() <= 1e-6;
+        if !near(left, -0.025) || !near(right, 0.05) {
+            return Err(format!(
+                "incorrect opening at frame {frame}: {left}, {right}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn render(
     s: &mut Session,
     profile: &mut Profile,
@@ -133,17 +150,19 @@ fn render(
                     first_us = t.elapsed().as_micros();
                     s.confirm_output(profile)?;
                 }
-                if let Some(name) = import
-                    && let Some(&[left, right]) = block.last_chunk::<2>()
-                    && !(left < 0. && right > 0. && (right + 2. * left).abs() < 0.00001)
-                {
-                    return Err(format!("{name} incorrect stereo output: {left}, {right}").into());
+                if let Some(name) = import {
+                    check_opening(&block, before, s.rate()).map_err(|e| format!("{name}: {e}"))?;
                 }
                 count += frames as u64;
                 for v in &block {
                     peak = peak.max(v.abs());
                     squares += f64::from(*v) * f64::from(*v);
                 }
+            }
+            Some(_) if import.is_some() => {
+                return Err(
+                    format!("unexpected silence in stereo opening at frame {before}").into(),
+                );
             }
             Some(gap) => {
                 s.advance_silence(gap.min(remaining))?;
@@ -219,6 +238,22 @@ mod tests {
     use super::*;
     use common::Lab;
     use serde_json::json;
+
+    #[test]
+    fn paired_audio_fails_on_a_single_dropped_or_swapped_interior_frame() {
+        let mut block = [-0.025, 0.05].repeat(4800);
+        check_opening(&block, 9600, 48_000).unwrap();
+        for bad in [[0., 0.], [0.05, -0.025], [-0.0025, 0.005], [f32::NAN, 0.05]] {
+            block[4170..4172].copy_from_slice(&bad);
+            assert!(
+                check_opening(&block, 9600, 48_000)
+                    .unwrap_err()
+                    .contains("11685")
+            );
+        }
+        check_opening(&[0., 0.], 0, 48_000).unwrap();
+        assert!(check_opening(&[0., 0.], 1, 48_000).is_err());
+    }
 
     fn open(lab: &Lab, program: serde_json::Value) -> (Session, Profile) {
         let mut release = lab.release("brief", 1, 0);
