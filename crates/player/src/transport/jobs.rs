@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    catalog::{Format, Source},
     library::{Offer, Package},
     output::RATE,
     session::PreviewTargets,
@@ -41,6 +42,33 @@ pub(super) fn artwork(
         }
     });
 }
+// A missing effect can reject a whole batch until its fallback is in the
+// cache. Stage tiny bundled preload hints before the first CDN read. Bound
+// the local work, leave track order intact and never promote a network read.
+fn prioritize_fallbacks(pack: &Package, ids: &mut [String]) {
+    if pack.store.channel().is_some() || pack.manifest().preload.is_empty() {
+        return;
+    }
+    let Some(mut at) = ids.iter().position(|id| {
+        pack.asset(id)
+            .is_ok_and(|a| matches!(a.source, Source::Object { .. }))
+    }) else {
+        return;
+    };
+    for hint in pack.manifest().preload.iter().take(4) {
+        let Ok(asset) = pack.asset(hint) else {
+            continue;
+        };
+        if matches!(asset.format, Format::Prepared)
+            && matches!(&asset.source, Source::Library { file } if file.size <= 16 * 1024)
+            && let Some(i) = ids[at..].iter().position(|id| id == hint)
+        {
+            ids[at..=at + i].rotate_right(1);
+            at += 1;
+        }
+    }
+}
+
 pub(super) fn assets(
     ids: Vec<String>,
     mut progress: Progress,
@@ -62,6 +90,9 @@ pub(super) fn assets(
             .iter()
             .any(|v| v == "preview-handoff-1");
         let mut pending = ids;
+        if fresh {
+            prioritize_fallbacks(&pack, &mut pending);
+        }
         let mut last = Instant::now();
         let mut problem = None;
         const DELAYS: [u64; 4] = [0, 1, 5, 25];
@@ -151,6 +182,47 @@ pub(super) fn assets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tiny_local_fallback_is_ready_even_if_the_first_download_stalls() {
+        use crate::fixtures::Lab;
+        let lab = Lab::new();
+        let mut cfg = lab.store.config().clone();
+        cfg.origins = vec!["https://example.org".into()];
+        let store = Store::new(cfg).unwrap();
+        let mut release = lab.release("forest", 1, 1);
+        release.required.push("objects-1".into());
+        let tiny = lab.blob(&[0; 480]);
+        let large = lab.blob(&[0; 24_000]);
+        let manifest = json!({
+            "id":"forest","revision":1,"save_version":0,
+            "program":{"type":"playlist","tracks":["song"],"gap_ms":3000,"background":""},
+            "assets":{
+                "silent":{"format":"prepared","source":{"type":"library","file":tiny}},
+                "demo":{"format":"prepared","source":{"type":"library","file":large}},
+                "song":{"format":"encoded","source":{"type":"object","origin":"https://example.org","sha1":"a".repeat(40),"size":2000}},
+                "step":{"format":"encoded","source":{"type":"object","origin":"https://example.org","sha1":"b".repeat(40),"size":800}}
+            },
+            "preload":["step","demo","silent"],
+            "next":{"en":"Next","zh":"下一首"}
+        });
+        release.manifest = lab.blob(&serde_json::to_vec(&manifest).unwrap());
+        lab.publish(1, vec![release], vec![]);
+        let cancel = Cancel::default();
+        let idx = store.refresh(&cancel).unwrap();
+        let offer = store
+            .offer(&idx, &Profile::default(), "forest", Target::Play)
+            .unwrap();
+        let consent = offer.release().terms();
+        let pack = offer.prepare(consent.as_deref(), &cancel).unwrap();
+        let mut ids = ["song", "step", "demo", "silent"].map(str::to_owned);
+        assert!(pack.resolve("silent", false, &cancel).is_err());
+        prioritize_fallbacks(&pack, &mut ids);
+        assert_eq!(ids, ["silent", "song", "step", "demo"]);
+        pack.resolve(&ids[0], true, &cancel).unwrap();
+        assert!(pack.resolve("silent", false, &cancel).is_ok());
+        assert_eq!(store.stats().external, 0);
+    }
 
     #[test]
     fn a_waiting_preview_gets_one_early_wakeup_and_resumes_with_real_samples() {

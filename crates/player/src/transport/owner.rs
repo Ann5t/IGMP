@@ -472,6 +472,7 @@ impl Owner {
                 settings: d.session.settings().clone(),
                 artwork: None,
                 display,
+                show_detail: pack.release().declares("now-playing-detail-1"),
                 artist,
                 imports: pack.imports().is_dir().then(|| pack.imports().into()),
             });

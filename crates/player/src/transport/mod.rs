@@ -121,6 +121,8 @@ pub struct Playing {
     pub next: Text,
     pub attribution: Option<Text>,
     pub display: Display,
+    /// The pack opts into a second line for a changing activity or phase.
+    pub show_detail: bool,
     pub artist: Text,
     pub options: Vec<OptionSpec>,
     pub settings: Settings,

@@ -229,6 +229,7 @@ fn four_layouts_use_the_same_touch_targets() {
                 }]
             });
             let current = Playing {
+                show_detail: i == 1,
                 artist: Text::new("C418", "C418"),
                 id: entry.id.clone(),
                 title: entry.title.clone(),
@@ -247,7 +248,10 @@ fn four_layouts_use_the_same_touch_targets() {
                     detail: if i == 0 {
                         Text::new("Evening", "平原 · 日落 · 晴")
                     } else {
-                        Text::new("Stage 3–2", "第 3 阶段 · 第 2 回合")
+                        Text::new(
+                            "S10 3-4 · Carousel 2/4 · Up next",
+                            "S10 3-4 · 选秀 2/4 · 即将轮到你",
+                        )
                     },
                     background: "scene".into(),
                 },
@@ -327,6 +331,27 @@ fn four_layouts_use_the_same_touch_targets() {
             assert!(!v.get_controls(), "the player should settle at {width}");
             clock.set(clock.get() + 210);
             capture(&window, &format!("idle-{i}"), width, height);
+            if i == 1 {
+                assert_eq!(v.get_status_line(), "S10 3-4 · 选秀 2/4 · 即将轮到你");
+                let mut result = s.clone();
+                result.current.as_mut().unwrap().display.detail =
+                    Text::new("S10 6-2 · Victory · #1", "S10 6-2 · 第 1 名 · 胜利");
+                apply(&v, Some(&s), &result);
+                assert!(!v.get_controls());
+                capture(&window, "finale", width, height);
+                let mut english = s.clone();
+                english.zh = false;
+                apply(&v, Some(&result), &english);
+                assert_eq!(v.get_status_line(), "S10 3-4 · Carousel 2/4 · Up next");
+                capture(&window, "stage-en", width, height);
+                let mut gap = s.clone();
+                gap.phase = Phase::Gap;
+                apply(&v, Some(&english), &gap);
+                assert!(v.get_status_line().is_empty());
+                apply(&v, Some(&gap), &s);
+            } else {
+                assert!(v.get_status_line().is_empty());
+            }
             // A tap where the settings button used to be must only wake the player.
             click(middle + key + 18., y);
             assert_eq!(v.get_panel(), 0);

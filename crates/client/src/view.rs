@@ -138,6 +138,7 @@ slint::slint! {
         in property<string> problem;
         in property<string> attribution;
         in property<string> track;
+        in property<string> status-line;
         in property<string> credit;
         in property<bool> long-track;
         in property<string> title-text;
@@ -286,16 +287,25 @@ slint::slint! {
             changed mouse-x=>{if(!root.mobile){root.wake();}}
             changed mouse-y=>{if(!root.mobile){root.wake();}}
         }
-        if root.home && !root.hidden:HorizontalLayout {
+        if root.home && !root.hidden:Rectangle {
             width:root.narrow ? min(root.safe-width - 24px,490px) :
                 (root.controls ? min(500px,root.safe-width/2 - 146px) : min(630px,root.safe-width - 48px));
             x:root.narrow ? root.mid - self.width/2 : 24px+root.left-safe;
-            y:root.height - root.edge - (root.narrow ? root.key-size+60px : root.key-size/2+27px);
-            height:42px;spacing:9px;alignment:root.narrow?center:start;
-            Rectangle {width:32px;height:42px;Mark {x:0px;y:6px;symbol:root.symbol;}}
-            Text{
-                color:#fff3d3;stroke:#1b1525;stroke-width:0.45px;font-size:root.long-track?16px:20px;
-                text:root.track;vertical-alignment:center;overflow:elide;
+            y:root.height - root.edge - (root.narrow ? root.key-size + 18px + self.height : (root.key-size + self.height)/2 + 6px);
+            height:root.status-line=="" ? 42px : 62px;
+            HorizontalLayout {
+                x:0px;y:0px;width:parent.width;height:42px;spacing:9px;alignment:root.narrow?center:start;
+                Rectangle {width:32px;height:42px;Mark {x:0px;y:6px;symbol:root.symbol;}}
+                Text{
+                    color:#fff3d3;stroke:#1b1525;stroke-width:root.status-line=="" ? 0.45px : 0.9px;font-size:root.long-track?16px:20px;
+                    text:root.track;vertical-alignment:center;overflow:elide;
+                }
+            }
+            if root.status-line!="":Text{
+                x:root.narrow ? 0px : 41px;y:38px;width:parent.width - self.x;height:22px;
+                text:root.status-line;color:#fff0d8;stroke:#130f20;stroke-width:0.8px;
+                font-size:root.narrow ? 14px : 15px;
+                horizontal-alignment:root.narrow ? center : left;vertical-alignment:center;overflow:elide;
             }
         }
         if root.home && !root.hidden:Rectangle {

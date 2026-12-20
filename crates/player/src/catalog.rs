@@ -19,6 +19,7 @@ pub const CAPABILITIES: &[&str] = &[
     "loops-1",
     "wave-loops-1",
     "low-pass-1",
+    "now-playing-detail-1",
     "frames-1",
     "art-1",
     "attribution-1",

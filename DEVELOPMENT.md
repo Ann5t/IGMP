@@ -8,7 +8,7 @@
 
 本节命令使用当前源码的版本号。已发布的安装包及其适用范围见[下载预览版](README.md#下载预览版)。
 
-当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。本机打包把校验公钥写进程序，只收录已验证的声景文件，安装后无需检出源码。本机预览默认使用独立声景库，未启用目录在线更新。Minecraft r11 和 S10 r11 使用[声景接口第一版](docs/声景接口第一版.md)。S10 从 r10 起要求 `wave-loops-1`，r11 还可按需启用 `low-pass-1`。构建声景前先用当前播放器源码更新 SDK。
+当前入口是 [Slint 客户端](crates/client/src/view.rs)、[桌面窗口](crates/app/src/desktop.rs) 与 [Android 宿主](platforms/mobile/src/lib.rs)。编译无需任何游戏媒体。本机打包把校验公钥写进程序，只收录已验证的声景文件，安装后无需检出源码。本机预览默认使用独立声景库，未启用目录在线更新。Minecraft 和 S10 的 r12 均使用[声景接口第一版](docs/声景接口第一版.md)，通过可选的 `now-playing-detail-1` 在主屏显示玩家活动和当前回合。S10 从 r10 起要求 `wave-loops-1`，从 r11 起可按需启用 `low-pass-1`。构建声景前先用当前播放器源码更新 SDK。
 
 ### Windows 与 Linux
 

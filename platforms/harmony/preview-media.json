@@ -23,5 +23,15 @@
     "id": "tft-set10", "revision": 11,
     "zh": "分轨缺失时播放合成示例",
     "en": "Synth demo for missing stems"
+  },
+  {
+    "id": "tft-set10", "revision": 12,
+    "zh": "分轨缺失时播放合成示例",
+    "en": "Synth demo for missing stems"
+  },
+  {
+    "id": "minecraft-java", "revision": 12,
+    "zh": "官方音频约 400 MiB，需确认",
+    "en": "Official audio · ~400 MiB"
   }
 ]

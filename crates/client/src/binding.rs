@@ -492,7 +492,15 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         } else {
             format!("{text} · {artist}").into()
         });
-        v.set_detail(current.display.detail.get(zh).into());
+        let detail = current.display.detail.get(zh);
+        v.set_detail(detail.into());
+        v.set_status_line(
+            if current.show_detail && s.phase != Phase::Gap && text != detail {
+                detail.into()
+            } else {
+                SharedString::default()
+            },
+        );
         v.set_next_text(current.next.get(zh).into());
         v.set_imports(current.imports.is_some());
         if changed || language_changed || previous.is_none_or(|p| p.settings != current.settings) {
@@ -514,6 +522,8 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
         v.set_panel(1);
         v.set_still(Image::default());
         v.set_track(SharedString::default());
+        v.set_status_line(SharedString::default());
+        v.set_detail(SharedString::default());
         v.set_credit(SharedString::default());
     }
 }
