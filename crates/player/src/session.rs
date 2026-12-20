@@ -333,7 +333,7 @@ impl Session {
         (display, artist)
     }
     pub fn set_effects(&mut self, value: u8) {
-        self.mixer.effects = f32::from(value.min(100)) / 100.;
+        self.mixer.set_effects(f32::from(value.min(100)) / 100.);
     }
     pub(crate) fn preview_targets(&self) -> PreviewTargets {
         self.preview_rest.candidates.clone()
@@ -598,7 +598,8 @@ impl Session {
         if frames > self.idle_frames().unwrap_or(u64::MAX) {
             return Err(Error::Invalid("skipped deadline"));
         }
-        self.mixer.frame = self.frame().checked_add(frames).ok_or(Error::Budget)?;
+        self.frame().checked_add(frames).ok_or(Error::Budget)?;
+        self.mixer.advance(frames);
         self.metrics.silent += frames;
         self.dispatch()
     }

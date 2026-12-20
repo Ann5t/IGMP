@@ -5,7 +5,7 @@ use crate::{
     catalog::{Format, Source},
     identifier,
     library::Package,
-    media::{Request, Sound},
+    media::{Request, Sound, WavePool},
     store::Cancel,
 };
 use igmp_protocol::{Action, Bus, Mode, Plan, Text};
@@ -200,6 +200,25 @@ struct Voice {
     motion: Vec<[f32; 2]>,
 }
 impl Voice {
+    fn muted(&self, effects: f32) -> bool {
+        self.bus == Bus::Effects && self.mode != Mode::Track && effects == 0.
+    }
+
+    fn skip_muted(&mut self, frames: u64) -> bool {
+        // One-shots that occurred during silence must not play on unmute.
+        if self.mode == Mode::Shot {
+            return false;
+        }
+        if let Some(release) = &mut self.release {
+            if frames >= u64::from(release.frames - release.cursor) {
+                return false;
+            }
+            release.cursor += frames as u32;
+        }
+        self.age += frames;
+        self.sound.pcm.skip_muted(frames);
+        true
+    }
     fn stop(&mut self, frames: u32, curve: Vec<f32>) {
         let start = match &mut self.release {
             Some(r) if frames >= r.frames - r.cursor && frames != 0 => return,
@@ -222,6 +241,7 @@ impl Voice {
             };
         let step = rate / 20;
         let length = out.len() / 2;
+        let mut samples = self.sound.pcm.frames(self.age, length);
         for (n, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let mut gain = scale;
             if let Some(release) = &mut self.release {
@@ -231,7 +251,7 @@ impl Voice {
             if self.age < u64::from(self.fade) {
                 gain *= self.age as f32 / self.fade as f32;
             }
-            let Some(mut v) = self.sound.pcm.frame() else {
+            let Some(mut v) = samples.next() else {
                 return n;
             };
             if let Some(filter) = &mut self.low_pass {
@@ -298,7 +318,29 @@ impl Mixer {
         }
     }
     pub fn audible(&self) -> bool {
-        !self.voices.is_empty() || self.next() == Some(self.frame)
+        self.voices.iter().any(|v| !v.muted(self.effects)) || self.next() == Some(self.frame)
+    }
+    pub fn set_effects(&mut self, level: f32) {
+        if self.effects == 0. && level > 0. {
+            self.voices.retain_mut(|v| {
+                if v.bus != Bus::Effects || v.mode != Mode::Loop || v.age == 0 {
+                    return true;
+                }
+                v.low_pass = v
+                    .sound
+                    .low_pass_hz
+                    .map(|hz| Box::new(LowPass::new(hz, self.rate)));
+                v.sound.pcm.rejoin(v.age, self.rate).is_ok()
+            });
+        }
+        self.effects = level;
+    }
+    pub fn advance(&mut self, frames: u64) {
+        if self.effects == 0. && frames != 0 {
+            self.voices
+                .retain_mut(|v| !v.muted(self.effects) || v.skip_muted(frames));
+        }
+        self.frame += frames;
     }
     pub fn next(&self) -> Option<u64> {
         self.queue.front().map(|(t, _)| *t)
@@ -348,6 +390,7 @@ impl Mixer {
                 .filter(|(_, c)| matches!(c, Command::Play(_)))
                 .count();
         for batch in &p.batches {
+            let mut waves = WavePool::new();
             for action in &batch.actions {
                 let cmd = match action {
                     Action::Cancel { lane } => {
@@ -384,7 +427,7 @@ impl Mixer {
                             offset: *offset_frames,
                             bed: bed.as_ref(),
                         }
-                        .prepare(pack, initial, cancel)?;
+                        .prepare(pack, initial, cancel, &mut waves)?;
                         Command::Play(Voice {
                             lane: lane.clone(),
                             follow: after_preview(pack, action, &sound.asset),
@@ -463,7 +506,7 @@ impl Mixer {
     pub fn render(&mut self, frames: usize, out: &mut Vec<f32>) -> usize {
         out.clear();
         self.apply();
-        while out.len() / 2 < frames && !self.voices.is_empty() {
+        while out.len() / 2 < frames && self.audible() {
             let mut n = frames - out.len() / 2;
             if let Some(t) = self.next() {
                 n = n.min((t - self.frame) as usize);
@@ -472,6 +515,9 @@ impl Mixer {
             out.resize(base + 2 * n, 0.);
             let mut used = 0;
             self.voices.retain_mut(|voice| {
+                if voice.muted(self.effects) {
+                    return true;
+                }
                 let count = voice.render(&mut out[base..], self.rate, self.effects);
                 used = used.max(count);
                 if count < n && voice.mode == Mode::Track && voice.release.is_none() {
@@ -484,7 +530,7 @@ impl Mixer {
                 count == n
             });
             out.truncate(base + used * 2);
-            self.frame += used as u64;
+            self.advance(used as u64);
             self.apply();
             if used < n {
                 break;
@@ -594,6 +640,47 @@ mod tests {
         assert!(block[1600..].iter().all(|v| *v == 0.5));
         assert_eq!(m.frame, 9600);
     }
+    #[test]
+    fn muted_loops_leave_the_device_idle_and_rejoin_the_running_clock() {
+        let mut m = Mixer::new(48_000);
+        let mut ambience = voice("ambience", 1.);
+        ambience.bus = Bus::Effects;
+        ambience.sound.pcm = Pcm::Buffer {
+            samples: vec![[0.1; 2], [0.2; 2], [0.3; 2]],
+            cursor: 0,
+            repeat: true,
+        };
+        let mut tail = voice("tail", 0.2);
+        tail.bus = Bus::Effects;
+        tail.stop(480, vec![]);
+        m.voices.extend([ambience, tail]);
+        m.effects = 0.;
+        let mut block = vec![];
+        assert!(!m.audible());
+        assert_eq!(m.render(4800, &mut block), 0);
+        assert!(block.is_empty());
+        assert_eq!(m.frame, 0);
+        m.advance(30 * 48_000 + 1);
+        assert_eq!(m.active(), 1);
+        m.set_effects(1.);
+        assert_eq!(m.render(2, &mut block), 2);
+        assert_eq!(block, [0.2, 0.2, 0.3, 0.3]);
+    }
+
+    #[test]
+    fn a_muted_loop_never_extends_the_last_partial_music_block() {
+        let mut m = Mixer::new(48_000);
+        let mut water = voice("water", 0.5);
+        water.bus = Bus::Effects;
+        let mut song = voice("song", 0.4);
+        song.stop(17, vec![]);
+        m.voices.extend([water, song]);
+        m.effects = 0.;
+        assert_eq!(m.render(1024, &mut vec![]), 17);
+        assert_eq!(m.voices[0].age, 17);
+        assert!(!m.audible());
+    }
+
     #[test]
     fn shorter_stop_takes_over_a_tail_from_its_current_level() {
         let mut m = Mixer::new(48000);

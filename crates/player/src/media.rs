@@ -12,9 +12,11 @@ use rodio::{
     conversions::{ChannelCountConverter, SampleRateConverter},
 };
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 pub(crate) mod resample;
@@ -26,6 +28,14 @@ const PCM_RATE: u32 = 24000;
 const MAX_DECODES_PER_REQUEST: usize = 8;
 type Stream = Box<dyn Iterator<Item = f32> + Send>;
 
+pub(crate) type WavePool = BTreeMap<(String, u64), Arc<Mutex<WaveBlock>>>;
+
+pub(crate) struct WaveBlock {
+    input: Pcm,
+    age: Option<u64>,
+    samples: Vec<[f32; 2]>,
+}
+
 pub(crate) struct Sound {
     pub pcm: Pcm,
     pub gain: f32,
@@ -33,10 +43,18 @@ pub(crate) struct Sound {
     pub asset: String,
     pub title: Text,
 }
+pub(crate) struct LoopSource {
+    file: File,
+    wave: bool,
+    offset: u64,
+    speed: f32,
+}
 pub(crate) enum Pcm {
+    Wave(Arc<Mutex<WaveBlock>>),
     Stream {
         input: Stream,
         first: Option<[f32; 2]>,
+        source: Option<Box<LoopSource>>,
     },
     Raw(Box<Raw>),
     Buffer {
@@ -46,17 +64,104 @@ pub(crate) enum Pcm {
     },
 }
 impl Pcm {
+    fn stream(mut input: Stream, source: Option<Box<LoopSource>>) -> Result<Self> {
+        let first = [
+            input.next().ok_or(Error::Missing)?,
+            input.next().ok_or(Error::Missing)?,
+        ];
+        Ok(Self::Stream {
+            input,
+            first: Some(first),
+            source,
+        })
+    }
+    pub fn skip_muted(&mut self, frames: u64) {
+        if let Self::Buffer {
+            samples, cursor, ..
+        } = self
+        {
+            *cursor = (*cursor + (frames % samples.len() as u64) as usize) % samples.len();
+        }
+    }
+    /// Seek only when sound is restored, never once per silent deadline.
+    pub fn rejoin(&mut self, age: u64, rate: u32) -> Result<()> {
+        match self {
+            Self::Raw(raw) => {
+                let offset = raw.offset;
+                *raw = Raw::new(
+                    raw.file.try_clone()?,
+                    rate,
+                    offset.saturating_add(age),
+                    true,
+                )?;
+                raw.offset = offset;
+            }
+            Self::Stream {
+                input,
+                first,
+                source: Some(src),
+            } => {
+                let mut file = src.file.try_clone()?;
+                file.rewind()?;
+                *input = if src.wave {
+                    wave::from_file(file, rate, src.offset.saturating_add(age), true)?
+                } else {
+                    loop_stream(file, rate, src.speed, age)?
+                };
+                *first = None;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     pub fn heap_bytes(&self) -> usize {
         match self {
-            Self::Stream { .. } => 1024 * 1024,
+            Self::Stream { .. } | Self::Wave(_) => 1024 * 1024,
             Self::Raw(_) => 16384,
             Self::Buffer { samples, .. } => samples.capacity() * 8,
         }
     }
+    pub fn frames(&mut self, age: u64, len: usize) -> impl Iterator<Item = [f32; 2]> + '_ {
+        enum Frames<'a> {
+            Direct(&'a mut Pcm),
+            Cached(&'a [[f32; 2]]),
+            Shared(std::sync::MutexGuard<'a, WaveBlock>),
+        }
+        let mut source = match self {
+            Self::Wave(wave) => {
+                if Arc::strong_count(wave) == 1 {
+                    // A fading partner may have consumed this block before it was dropped.
+                    let block = Arc::get_mut(wave).unwrap().get_mut().unwrap();
+                    if block.age == Some(age) {
+                        Frames::Cached(&block.samples)
+                    } else {
+                        Frames::Direct(&mut block.input)
+                    }
+                } else {
+                    let mut block = wave.lock().unwrap();
+                    if block.age != Some(age) {
+                        let WaveBlock { input, samples, .. } = &mut *block;
+                        samples.clear();
+                        samples.reserve(len);
+                        samples.extend(std::iter::from_fn(|| input.frame()).take(len));
+                        block.age = Some(age);
+                    }
+                    Frames::Shared(block)
+                }
+            }
+            pcm => Frames::Direct(pcm),
+        };
+        (0..len).map_while(move |i| match &mut source {
+            Frames::Direct(pcm) => pcm.frame(),
+            Frames::Cached(samples) => samples.get(i).copied(),
+            Frames::Shared(block) => block.samples.get(i).copied(),
+        })
+    }
     #[inline]
     pub fn frame(&mut self) -> Option<[f32; 2]> {
         match self {
-            Self::Stream { input, first } => first
+            Self::Wave(_) => unreachable!("synchronized streams are read by block"),
+            Self::Stream { input, first, .. } => first
                 .take()
                 .or_else(|| Some([input.next()?, input.next()?])),
             Self::Raw(raw) => raw.frame(),
@@ -78,6 +183,7 @@ impl Pcm {
 /// Fixed memory, including for several-minute user loops. In the 48 kHz
 /// output path midpoint samples interpolate across the loop seam as well.
 pub(crate) struct Raw {
+    offset: u64,
     file: File,
     block: [u8; 8192],
     filled: usize,
@@ -101,6 +207,7 @@ impl Raw {
         }
         file.seek(SeekFrom::Start((start % (bytes / 2)) * 2))?;
         let mut stream = Box::new(Self {
+            offset,
             file,
             block: [0; 8192],
             filled: 0,
@@ -178,11 +285,36 @@ fn decode(path: &Path, rate: u32, speed: f32, offset: u64, track: bool) -> Resul
     convert(decoder, rate, speed)
 }
 
-fn loop_stream(path: &Path, rate: u32, speed: f32) -> Result<Stream> {
+fn loop_stream(mut file: File, rate: u32, speed: f32, age: u64) -> Result<Stream> {
     // Seek the same verified file on wrap. Never retain a long ambience
     // recording as a second, fully expanded PCM copy.
-    let decoder = Decoder::new_looped(BufReader::new(File::open(path)?))
-        .map_err(|_| Error::Invalid("loop codec"))?;
+    let create = |file: File| {
+        let bytes = file.metadata()?.len();
+        Decoder::builder()
+            .with_data(BufReader::new(file))
+            .with_byte_len(bytes)
+            .build_looped()
+            .map_err(|_| Error::Invalid("loop codec"))
+    };
+    if age == 0 {
+        return convert(create(file)?, rate, speed);
+    }
+    let duration = Decoder::try_from(file.try_clone()?)
+        .ok()
+        .and_then(|decoder| decoder.total_duration())
+        .filter(|d| !d.is_zero());
+    file.rewind()?;
+    let mut decoder = create(file.try_clone()?)?;
+    if let Some(duration) = duration {
+        let hz = (rate as f32 / speed).round() as f64;
+        let offset = std::time::Duration::from_secs_f64((age as f64 / hz) % duration.as_secs_f64());
+        if decoder.try_seek(offset).is_err() {
+            // Some codecs do not support seeking. Restart without decoding
+            // the full muted interval on the render thread.
+            file.rewind()?;
+            decoder = create(file)?;
+        }
+    }
     convert(decoder, rate, speed)
 }
 
@@ -310,7 +442,13 @@ pub(crate) struct Request<'a> {
 impl Request<'_> {
     /// First use available media. Only initial preparation can make a blocking
     /// transfer and it tries a single external primary before local previews.
-    pub fn prepare(&self, package: &Package, initial: bool, cancel: &Cancel) -> Result<Sound> {
+    pub fn prepare(
+        &self,
+        package: &Package,
+        initial: bool,
+        cancel: &Cancel,
+        waves: &mut WavePool,
+    ) -> Result<Sound> {
         let mut clips = Vec::new();
         let mut chosen = None;
         let mut tried_remote = false;
@@ -362,7 +500,8 @@ impl Request<'_> {
                     }
                     continue;
                 }
-                if let Ok((pcm, gain)) = self.open(&path, asset.format, c) {
+                let opened = self.prepared_pcm(&path, asset.format, c, waves);
+                if let Ok((pcm, gain)) = opened {
                     return Ok(Sound {
                         pcm,
                         gain,
@@ -385,19 +524,61 @@ impl Request<'_> {
         }
         Err(opening_error.unwrap_or(Error::Missing))
     }
+    fn wave_compatible(&self, c: &Choice) -> bool {
+        self.speed == 1. && self.bed.is_none() && c.trim.is_none()
+    }
+
+    fn prepared_pcm(
+        &self,
+        path: &Path,
+        fmt: Format,
+        c: &Choice,
+        waves: &mut WavePool,
+    ) -> Result<(Pcm, f32)> {
+        if fmt != Format::Wave
+            || self.mode != Mode::Loop
+            || self.effects
+            || !self.wave_compatible(c)
+        {
+            return self.open(path, fmt, c);
+        }
+        let wave = match waves.entry((c.asset.clone(), self.offset)) {
+            Entry::Occupied(e) => e.get().clone(),
+            Entry::Vacant(e) => {
+                let (input, _) = self.open(path, fmt, c)?;
+                e.insert(Arc::new(Mutex::new(WaveBlock {
+                    input,
+                    age: None,
+                    samples: Vec::new(),
+                })))
+                .clone()
+            }
+        };
+        Ok((Pcm::Wave(wave), c.gain))
+    }
     fn open(&self, path: &Path, fmt: Format, c: &Choice) -> Result<(Pcm, f32)> {
         let repeat = self.mode == Mode::Loop;
+        let loop_file = |file: &File| -> Result<_> {
+            Ok(if repeat && self.effects {
+                Some(Box::new(LoopSource {
+                    file: file.try_clone()?,
+                    wave: fmt == Format::Wave,
+                    offset: self.offset,
+                    speed: self.speed,
+                }))
+            } else {
+                None
+            })
+        };
         match fmt {
             Format::Wave => {
-                if self.speed != 1. || self.bed.is_some() || c.trim.is_some() {
+                if !self.wave_compatible(c) {
                     return Err(Error::Incompatible);
                 }
-                let mut input = wave::open(path, self.rate, self.offset, repeat)?;
-                let first = Some([
-                    input.next().ok_or(Error::Missing)?,
-                    input.next().ok_or(Error::Missing)?,
-                ]);
-                Ok((Pcm::Stream { input, first }, c.gain))
+                let file = File::open(path)?;
+                let source = loop_file(&file)?;
+                let input = wave::from_file(file, self.rate, self.offset, repeat)?;
+                Ok((Pcm::stream(input, source)?, c.gain))
             }
             Format::Pcm | Format::Prepared => {
                 if (fmt == Format::Pcm && (self.speed != 1. || self.bed.is_some()))
@@ -417,8 +598,11 @@ impl Request<'_> {
                         && c.trim.is_none()
                         && self.bed.is_none()) =>
             {
-                let mut input = if repeat {
-                    loop_stream(path, self.rate, self.speed)?
+                let mut source = None;
+                let input = if repeat {
+                    let file = File::open(path)?;
+                    source = loop_file(&file)?;
+                    loop_stream(file, self.rate, self.speed, 0)?
                 } else {
                     decode(
                         path,
@@ -428,11 +612,7 @@ impl Request<'_> {
                         self.mode == Mode::Track,
                     )?
                 };
-                let first = Some([
-                    input.next().ok_or(Error::Missing)?,
-                    input.next().ok_or(Error::Missing)?,
-                ]);
-                Ok((Pcm::Stream { input, first }, c.gain))
+                Ok((Pcm::stream(input, source)?, c.gain))
             }
             Format::Encoded => {
                 let mut samples = short(path, self.rate, self.speed, 30)?;

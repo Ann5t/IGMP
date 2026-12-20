@@ -4,7 +4,6 @@ use super::{Error, Result, Stream, resample};
 use std::{
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
-    path::Path,
 };
 
 struct Wave {
@@ -86,8 +85,7 @@ fn header(file: &mut File) -> Result<(u32, usize, usize, u64, u64)> {
     Err(Error::Invalid("missing wave data"))
 }
 
-pub(super) fn open(path: &Path, rate: u32, offset: u64, repeat: bool) -> Result<Stream> {
-    let mut file = File::open(path)?;
+pub(super) fn from_file(mut file: File, rate: u32, offset: u64, repeat: bool) -> Result<Stream> {
     let (hz, channels, width, data, frames) = header(&mut file)?;
     let ticks = offset.checked_mul(u64::from(hz)).ok_or(Error::Budget)?;
     let frame = ticks / u64::from(rate);
@@ -143,6 +141,11 @@ impl Iterator for Wave {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    fn open(path: &Path, rate: u32, offset: u64, repeat: bool) -> Result<Stream> {
+        from_file(File::open(path)?, rate, offset, repeat)
+    }
 
     fn pcm(path: &Path, hz: u32, bits: u16, n: usize) {
         let width = (bits / 8) as usize;
@@ -237,16 +240,82 @@ mod tests {
             effects: false,
             bed: None,
         };
-        let play = || request.prepare(&package, false, &cancel).unwrap();
+        let play = || {
+            request
+                .prepare(&package, false, &cancel, &mut Default::default())
+                .unwrap()
+        };
         assert_eq!(play().asset, "old");
         std::fs::write(&path, b"RIFFxxxxWAVE").unwrap();
-        assert_eq!(play().pcm.frame(), Some([0.5; 2]));
+        assert_eq!(play().pcm.frames(0, 1).next(), Some([0.5; 2]));
         pcm(&path, 44_100, 24, 100);
         let mut sound = play();
         assert_eq!(sound.asset, "stereo");
-        let [l, r] = sound.pcm.frame().unwrap();
+        let [l, r] = sound.pcm.frames(0, 1).next().unwrap();
         assert!(l > 0. && r == -l);
         assert_eq!(lab.store.stats().external, 0);
+
+        // Two simultaneous lanes use one stereo stream even with different
+        // gains. A different offset must start its own stream.
+        let mut sources = super::super::WavePool::default();
+        let mut left = request
+            .prepare(&package, false, &cancel, &mut sources)
+            .unwrap();
+        let right_choices = [Choice::new("stereo", 0.4)];
+        let mut right = Request {
+            choices: &right_choices,
+            ..request
+        }
+        .prepare(&package, false, &cancel, &mut sources)
+        .unwrap();
+        assert_eq!(right.gain, 0.4);
+        assert_eq!(sources.len(), 1);
+        let mut reference = open(&path, 48_000, 0, true).unwrap();
+        let mut age = 0;
+        for n in [200, 17, 4096] {
+            let expected = reference.by_ref().take(n * 2).collect::<Vec<_>>();
+            for lane in [&mut left, &mut right] {
+                assert_eq!(
+                    lane.pcm.frames(age, n).flatten().collect::<Vec<_>>(),
+                    expected
+                );
+            }
+            age += n as u64;
+        }
+        drop(left);
+        assert_eq!(
+            right.pcm.frames(age, 1).next(),
+            Some([reference.next().unwrap(), reference.next().unwrap()])
+        );
+        let _ = Request {
+            offset: 3,
+            ..request
+        }
+        .prepare(&package, false, &cancel, &mut sources)
+        .unwrap();
+        assert_eq!(sources.len(), 2);
+    }
+
+    #[test]
+    fn last_lane_keeps_the_block_when_its_partner_fades_mid_render() {
+        use super::super::{Pcm, WaveBlock};
+        use std::sync::{Arc, Mutex};
+        let samples: Vec<_> = (0..10).map(|i| [i as f32; 2]).collect();
+        let block = Arc::new(Mutex::new(WaveBlock {
+            input: Pcm::Buffer {
+                samples: samples.clone(),
+                cursor: 0,
+                repeat: true,
+            },
+            age: None,
+            samples: Vec::new(),
+        }));
+        let mut fading = Pcm::Wave(block.clone());
+        let mut remaining = Pcm::Wave(block);
+        assert_eq!(fading.frames(0, 6).next(), Some(samples[0]));
+        drop(fading);
+        assert_eq!(remaining.frames(0, 6).collect::<Vec<_>>(), samples[..6]);
+        assert_eq!(remaining.frames(6, 4).collect::<Vec<_>>(), samples[6..]);
     }
 
     #[test]

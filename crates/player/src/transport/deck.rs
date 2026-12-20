@@ -219,7 +219,12 @@ impl Deck {
                 return Err(Error::Device);
             }
         }
-        if self.session.idle_frames() == Some(0) {
+        if self.session.idle_frames() != Some(0) {
+            // Muting the last effects bus can start a gap between pump calls.
+            if let Some(pipe) = &self.pipe {
+                pipe.drained(true);
+            }
+        } else {
             let first_frame = self.session.frame();
             let mut start = None;
             let p = self.pipe.get_or_insert_with(|| {
