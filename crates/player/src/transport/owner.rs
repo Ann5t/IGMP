@@ -81,6 +81,7 @@ impl Owner {
             keep_open: profile.keep_open.unwrap_or(true),
             auto_open: profile.auto_open,
             cached: index.is_some(),
+            offline: store.config().offline,
             local_library: store.channel().is_none(),
             ..Snapshot::default()
         };
@@ -143,8 +144,19 @@ impl Owner {
                 let available = installed
                     .map(|p| p.current.revision)
                     .or_else(|| included.map(|p| p.revision));
+                let play_manifest = if installed.is_some() {
+                    self.store
+                        .offer(i, &self.profile, &r.id, Target::Play)
+                        .ok()
+                        .map(|offer| offer.release().manifest.sha256.clone())
+                } else {
+                    included
+                        .or_else(|| i.catalog().latest(&r.id))
+                        .map(|release| release.manifest.sha256.clone())
+                };
                 Entry {
                     id: r.id.clone(),
+                    play_manifest,
                     title: r.title.clone(),
                     revision: r.revision,
                     bytes: r.download_bytes,
@@ -166,6 +178,7 @@ impl Owner {
                 let r = offer.release();
                 self.view.items.push(Entry {
                     id: id.clone(),
+                    play_manifest: Some(r.manifest.sha256.clone()),
                     title: r.title.clone(),
                     revision: r.revision,
                     bytes: r.download_bytes,
@@ -636,6 +649,7 @@ impl Owner {
             Command::Effects(value) => {
                 self.view.effects = value.min(100);
                 if let Some(d) = &mut self.active {
+                    d.update_clock()?;
                     d.session.set_effects(self.view.effects);
                 }
                 self.profile.effects = Some(self.view.effects);

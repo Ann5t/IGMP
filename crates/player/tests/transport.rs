@@ -449,6 +449,8 @@ fn a_delisted_install_stays_selectable_until_revoked() {
         .iter()
         .find(|it| it.id == "river")
         .expect("installed row");
+    assert!(s.offline);
+    assert_eq!(saved.play_manifest.as_ref(), Some(&river.manifest.sha256));
     assert!(saved.installed && saved.supported && !saved.update);
     assert_eq!(saved.title, river.title);
     h.controller

@@ -5,6 +5,8 @@
 pub mod binding;
 #[cfg(not(target_env = "ohos"))]
 pub mod device;
+#[cfg(feature = "ui")]
+mod preview_media;
 #[cfg(all(test, feature = "ui", not(target_os = "android")))]
 mod screens;
 pub mod source;

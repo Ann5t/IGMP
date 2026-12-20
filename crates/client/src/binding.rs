@@ -360,6 +360,7 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
             .into(),
     );
     v.set_local_library(s.local_library);
+    v.set_offline(s.offline);
     v.set_keep_open(s.keep_open);
     v.set_auto_open(s.auto_open);
     v.set_has_last(s.last.is_some());
@@ -399,29 +400,33 @@ pub(crate) fn apply(v: &Player, old: Option<&Snapshot>, s: &Snapshot) {
     }
     if list_changed
         || language_changed
+        || old.is_some_and(|p| p.offline != s.offline)
         || old.and_then(|p| p.current.as_ref()).map(|p| &p.id) != selected
     {
         v.set_packs(rows(s.items.iter().map(|row| {
             let name = row.title.get(zh);
-            let size = row.bytes as f64 / 1048576.;
-            let source = if row.included {
-                v.invoke_source_note(row.id.as_str().into(), row.revision as i32, zh)
-            } else {
-                SharedString::default()
-            };
-            let status = if !row.supported {
+            let mut status = if !row.supported {
                 tr("Update IGMP to use", "需更新 IGMP").to_string()
             } else if row.update {
                 tr("Update available", "有可用更新").to_string()
-            } else if !source.is_empty() {
-                source.to_string()
             } else if row.installed {
                 tr("Installed", "已安装").to_string()
             } else if row.included {
-                tr("Included · ready to try", "已随应用提供，可直接试听").to_string()
+                String::new()
             } else {
+                let size = row.bytes as f64 / 1048576.;
                 format!("{} {size:.1} MiB", tr("Soundscape", "声景包约"))
             };
+            if row.supported
+                && let Some((en, cn)) = crate::preview_media::labels(row, s.offline)
+            {
+                if !status.is_empty() {
+                    status.push('\n');
+                }
+                status.push_str(tr(en, cn));
+            } else if status.is_empty() {
+                status.push_str(tr("Local soundscape", "本机声景包"));
+            }
             PackRow {
                 name: name.into(),
                 status: status.into(),

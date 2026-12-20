@@ -48,6 +48,76 @@ fn capture(
     shot
 }
 
+// Exercise the packaged releases without requiring local audio or a catalog.
+fn library_source_notes(v: &Player) {
+    let entry = |id: &str, manifest: &str| Entry {
+        id: id.into(),
+        title: Text::new(id, id),
+        revision: 12,
+        play_manifest: Some(manifest.into()),
+        bytes: 1_500_000,
+        installed: false,
+        included: true,
+        update: false,
+        supported: true,
+        rollback: false,
+    };
+    let mut s = Snapshot {
+        local_library: true,
+        items: vec![
+            entry(
+                "minecraft-java",
+                "b2909064e56cb0b2ec2989e9def151771ce7b4a35ef1f7c12abb5ad50adb376b",
+            ),
+            entry(
+                "tft-set10",
+                "7a6ccdb2ac6eed664467da15a1b34ddf2f191910a7060d19472794cc9943b269",
+            ),
+        ],
+        ..Snapshot::default()
+    };
+    let status = |i| v.get_packs().row_data(i).unwrap().status;
+    apply(v, None, &s);
+    assert!(status(0).contains("400 MiB") && status(0).contains("after consent"));
+    assert!(status(0).contains("Default world") && status(0).contains("Official audio"));
+    assert!(status(1).contains("Synth demo") && status(1).contains("missing"));
+    let old = s.clone();
+    s.zh = true;
+    apply(v, Some(&old), &s);
+    assert!(status(0).contains("默认世界约 400 MiB") && status(0).contains("确认后下载官方音频"));
+    assert!(status(1).contains("分轨") && status(1).contains("合成示例"));
+    let old = s.clone();
+    s.offline = true;
+    apply(v, Some(&old), &s);
+    assert!(v.get_offline() && status(0).contains("离线") && !status(0).contains("下载"));
+    assert!(status(1).contains("合成示例"));
+
+    // An update can have a different revision from the file Play will use.
+    s.zh = false;
+    s.offline = false;
+    s.items[0].installed = true;
+    s.items[1].revision += 1;
+    s.items[1].update = true;
+    apply(v, None, &s);
+    assert!(status(0).contains("Installed") && status(0).contains("400 MiB"));
+    assert!(status(1).contains("Update available") && status(1).contains("Synth demo"));
+    let old = s.clone();
+    s.items[0].supported = false;
+    s.items[1].update = false;
+    s.items[1].revision = 12;
+    s.items[1].play_manifest = Some("0".repeat(64));
+    apply(v, Some(&old), &s);
+    assert!(!v.get_packs().row_data(0).unwrap().ready && status(0).contains("Update IGMP"));
+    assert!(!status(1).contains("Synth demo"));
+    let old = s.clone();
+    s.items[0].supported = true;
+    s.items[0].id = "other".into();
+    s.items[1].play_manifest = None;
+    apply(v, Some(&old), &s);
+    assert_eq!(status(0), "Installed");
+    assert!(!status(1).contains("Synth demo"));
+}
+
 #[test]
 fn four_layouts_use_the_same_touch_targets() {
     let window = MinimalSoftwareWindow::new(Default::default());
@@ -55,6 +125,7 @@ fn four_layouts_use_the_same_touch_targets() {
     slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
     let v = Player::new().unwrap();
     v.show().unwrap();
+    library_source_notes(&v);
     let click = |x, y| {
         let position = slint::LogicalPosition::new(x, y);
         let button = PointerEventButton::Left;
@@ -83,6 +154,7 @@ fn four_layouts_use_the_same_touch_targets() {
         for (i, r) in index.catalog().items().into_iter().take(2).enumerate() {
             base.items.push(Entry {
                 id: r.id.clone(),
+                play_manifest: Some(r.manifest.sha256.clone()),
                 title: r.title.clone(),
                 revision: r.revision,
                 bytes: r.download_bytes,
@@ -121,6 +193,7 @@ fn four_layouts_use_the_same_touch_targets() {
         for (i, name) in ["River valley", "Night session"].iter().enumerate() {
             base.items.push(Entry {
                 id: format!("fixture-{i}"),
+                play_manifest: None,
                 title: Text::new(*name, "本地试听声景"),
                 revision: 1,
                 bytes: 1_500_000,
@@ -176,6 +249,14 @@ fn four_layouts_use_the_same_touch_targets() {
             base.items[1].title.zh
         );
         capture(&window, "library", width, height);
+        let mut offline = base.clone();
+        offline.offline = true;
+        apply(&v, Some(&base), &offline);
+        capture(&window, "library-offline", width, height);
+        offline.zh = false;
+        apply(&v, None, &offline);
+        capture(&window, "library-offline-en", width, height);
+        apply(&v, Some(&offline), &base);
         let mut saved = base.clone();
         saved.local_library = false;
         saved.cached = true;

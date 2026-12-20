@@ -60,17 +60,6 @@ impl Host {
         zh: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let surface = Surface::new()?;
-        // Display the provenance of this preview's bundled revisions at
-        // the point of selection. Unrelated releases keep the default label.
-        let notes: Vec<Value> = serde_json::from_str(include_str!("../preview-media.json"))?;
-        surface.view.on_source_note(move |id, revision, zh| {
-            notes
-                .iter()
-                .find(|n| n["id"] == id.as_str() && n["revision"] == revision)
-                .and_then(|n| n[if zh { "zh" } else { "en" }].as_str())
-                .unwrap_or_default()
-                .into()
-        });
         let ui = Bridge::default();
         let sink = ui.clone();
         let owner = Controller::start(store, output, zh, move |snapshot| {

@@ -53,6 +53,8 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
+    /// The manifest selected by Play can be older than the offered update.
+    pub play_manifest: Option<String>,
     pub title: Text,
     pub revision: u32,
     pub bytes: u64,
@@ -146,6 +148,7 @@ pub struct Snapshot {
     /// A rejected refresh never replaces playback status while a verified index remains usable.
     pub library_problem: Option<Problem>,
     pub cached: bool,
+    pub offline: bool,
     pub local_library: bool,
     pub volume: u8,
     pub effects: u8,

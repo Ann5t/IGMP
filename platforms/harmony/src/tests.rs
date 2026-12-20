@@ -163,16 +163,11 @@ fn bundled_playback_and_controls() {
         assert!(h.surface.touch(0, 333., y));
         assert!(h.surface.touch(2, 333., y));
     };
-    assert!(
-        h.surface
-            .view
-            .get_packs()
-            .row_data(1)
-            .unwrap()
-            .status
-            .contains("合成示例")
-    );
-    assert_eq!(h.surface.view.get_packs().row_count(), 2);
+    let rows = h.surface.view.get_packs();
+    assert_eq!(rows.row_count(), 2);
+    assert!(h.surface.view.get_offline());
+    assert!(rows.row_data(0).unwrap().status.contains("离线"));
+    assert!(rows.row_data(1).unwrap().status.contains("合成示例"));
     for (w, ht) in [(320, 568), (740, 360), (900, 1200), (1366, 768), (390, 844)] {
         screen(&mut h, "library", w, ht);
     }
@@ -232,15 +227,10 @@ fn bundled_playback_and_controls() {
     });
     h.surface.view.invoke_action(7, false);
     until(&mut h, &audio, |s| !s.zh);
-    assert!(
-        h.surface
-            .view
-            .get_packs()
-            .row_data(1)
-            .unwrap()
-            .status
-            .contains("Synth demo")
-    );
+    let rows = h.surface.view.get_packs();
+    assert!(rows.row_data(0).unwrap().status.contains("Offline"));
+    let stems = rows.row_data(1).unwrap().status;
+    assert!(stems.contains("Synth demo") && stems.contains("Installed"));
     screen(&mut h, "english", 390, 844);
     // Distinguishable left and right samples must actually replace the demo.
     // These fixtures are created only in the temporary user import directory.

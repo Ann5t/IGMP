@@ -128,7 +128,6 @@ slint::slint! {
         in property<bool> cached;
         in property<string> library-problem;
         in property<bool> local-library;
-        callback source-note(string, int, bool) -> string;
         in property<bool> has-last;
         in property<bool> refreshing;
         in property<int> mix;
@@ -402,7 +401,9 @@ slint::slint! {
                                     HorizontalLayout{
                                         spacing:8px;
                                         VerticalLayout {
-                                            spacing:4px;padding-top:6px;padding-bottom:6px;
+                                            // Leave room for wrapped source notes above the gesture bar.
+                                            spacing:root.safe-height<200px?0px:4px;
+                                            padding-top:root.safe-height<200px?0px:6px;padding-bottom:6px;
                                             Text{text:p.name;color:p.selected?#ffdb96:#fbf3df;wrap:word-wrap;font-size:root.width<390px?16px:18px;font-weight:500;}
                                             Text{text:p.status;color:#bfd1c6;wrap:word-wrap;font-size:14px;}
                                         }
@@ -418,7 +419,8 @@ slint::slint! {
                                     }
                                 }
                                 if root.packs.length>0:Text{
-                                    text:root.zh?"选中后才会准备该声景的资源。":"Files are prepared when you select a soundscape.";
+                                    text:root.offline ? (root.zh?"离线模式仅使用本机文件，不下载资源。":"Offline mode uses local files only. No downloads.") :
+                                        (root.zh?"选中后才会准备该声景的资源。":"Files are prepared when you select a soundscape.");
                                     font-size:14px;wrap:word-wrap;color:#a7c5bc;
                                 }
                                 if !root.accepted:HorizontalLayout{
