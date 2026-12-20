@@ -18,6 +18,7 @@ pub const CAPABILITIES: &[&str] = &[
     "bed-1",
     "loops-1",
     "wave-loops-1",
+    "low-pass-1",
     "frames-1",
     "art-1",
     "attribution-1",
@@ -137,6 +138,13 @@ fn https_link(url: &str) -> bool {
             .any(|c| c.is_ascii_whitespace() || c.is_ascii_control() || matches!(c, b'@' | b'\\'))
 }
 impl Release {
+    pub(crate) fn declares(&self, name: &str) -> bool {
+        self.required
+            .iter()
+            .chain(&self.optional)
+            .any(|cap| cap == name)
+    }
+
     pub fn supported(&self) -> bool {
         self.api == API
             && self
@@ -485,6 +493,16 @@ mod tests {
             download_bytes: 120,
         }
     }
+    #[test]
+    fn loop_filter_can_be_optional_or_required() {
+        let mut r = release(1);
+        assert!(!r.declares("low-pass-1"));
+        r.optional.push("low-pass-1".into());
+        assert!(r.declares("low-pass-1") && r.supported());
+        r.required = std::mem::take(&mut r.optional);
+        assert!(r.declares("low-pass-1") && r.supported());
+    }
+
     #[test]
     fn only_compatible_revisions_are_candidates() {
         let mut items = (1..=4).map(release).collect::<Vec<_>>();

@@ -154,6 +154,10 @@ pub struct Choice {
     /// Optional constant peak trim and short edge ramps on decoded shots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim: Option<Trim>,
+    /// For a plain loop, only after the host advertised `@low-pass-1` on Open.
+    #[cfg(feature = "low-pass")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_pass_hz: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -170,6 +174,8 @@ impl Choice {
             asset: asset.into(),
             gain,
             trim: None,
+            #[cfg(feature = "low-pass")]
+            low_pass_hz: None,
         }
     }
 }

@@ -16,6 +16,10 @@ fn start(opt_in: bool) -> Fixture {
 }
 
 fn fixture(opt_in: bool, tracks: &[&str]) -> Fixture {
+    preview_fixture(opt_in, tracks, false)
+}
+
+fn preview_fixture(opt_in: bool, tracks: &[&str], low_pass: bool) -> Fixture {
     let lab = Lab::new();
     let mut cfg = lab.store.config().clone();
     cfg.origins = vec!["https://example.org".into()];
@@ -37,6 +41,9 @@ fn fixture(opt_in: bool, tracks: &[&str]) -> Fixture {
     release.required.push("objects-1".into());
     if opt_in {
         release.optional.push("preview-handoff-1".into());
+    }
+    if low_pass {
+        release.optional.push("low-pass-1".into());
     }
     lab.publish(1, vec![release], vec![]);
     let cancel = Cancel::default();
@@ -76,6 +83,51 @@ fn fixture(opt_in: bool, tracks: &[&str]) -> Fixture {
         session,
         path,
         pcm,
+    }
+}
+
+#[test]
+fn filtering_needs_opt_in_a_valid_cutoff_and_an_ordinary_loop() {
+    for enabled in [false, true] {
+        let mut fixture = preview_fixture(false, &["preview"], enabled);
+        let s = &mut fixture.session;
+        let mut render = |hz, mode| {
+            let mut choice = Choice::new("preview", 0.5);
+            choice.low_pass_hz = Some(hz);
+            let action = Action::Play {
+                lane: "band".into(),
+                choices: vec![choice],
+                mode,
+                bus: Bus::Music,
+                offset_frames: 0,
+                fade_frames: 0,
+                speed: 1.,
+                balance: [1.; 2],
+                motion: vec![],
+                bed: None,
+            };
+            let plan = Plan {
+                batches: vec![Batch {
+                    at_frame: 0,
+                    actions: vec![action],
+                }],
+                ..Plan::default()
+            };
+            s.mixer.prepare(&plan, &s.package, false, &s.cancel)
+        };
+        for (hz, mode) in [
+            (79, Mode::Loop),
+            (10_001, Mode::Loop),
+            (3000, Mode::Shot),
+            (3000, Mode::Track),
+        ] {
+            assert!(matches!(
+                render(hz, mode),
+                Err(Error::Invalid("loop low-pass"))
+            ));
+        }
+        assert_eq!(render(3000, Mode::Loop).is_ok(), enabled);
+        assert_eq!(s.take_started().len(), usize::from(enabled));
     }
 }
 

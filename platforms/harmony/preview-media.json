@@ -18,5 +18,10 @@
     "id": "tft-set10", "revision": 10,
     "zh": "分轨缺失时播放合成示例",
     "en": "Synth demo for missing stems"
+  },
+  {
+    "id": "tft-set10", "revision": 11,
+    "zh": "分轨缺失时播放合成示例",
+    "en": "Synth demo for missing stems"
   }
 ]

@@ -11,6 +11,9 @@ use crate::{
 use igmp_protocol::{Action, Bus, Mode, Plan, Text};
 use std::collections::VecDeque;
 
+mod low_pass;
+use low_pass::LowPass;
+
 const MAX_VOICES: usize = 48;
 const MAX_MEMORY: usize = 48 * 1024 * 1024;
 const MAX_BATCHES: usize = 24;
@@ -71,6 +74,14 @@ fn validate(action: &Action, at: u64, now: u64, rate: u32, pack: &Package) -> Re
             }
             for c in choices {
                 pack.asset(&c.asset)?;
+                if let Some(hz) = c.low_pass_hz
+                    && (*mode != Mode::Loop
+                        || bed.is_some()
+                        || !(80..=10_000).contains(&hz)
+                        || !pack.release().declares("low-pass-1"))
+                {
+                    return Err(Error::Invalid("loop low-pass"));
+                }
                 if !unit(c.gain)
                     || c.trim.is_some_and(|t| {
                         *mode != Mode::Shot
@@ -178,6 +189,7 @@ struct Voice {
     lane: String,
     follow: Option<Box<Action>>,
     sound: Sound,
+    low_pass: Option<Box<LowPass>>,
     mode: Mode,
     bus: Bus,
     age: u64,
@@ -214,9 +226,12 @@ impl Voice {
             if self.age < u64::from(self.fade) {
                 gain *= self.age as f32 / self.fade as f32;
             }
-            let Some(v) = self.sound.pcm.frame() else {
+            let Some(mut v) = self.sound.pcm.frame() else {
                 return n;
             };
+            if let Some(filter) = &mut self.low_pass {
+                v = filter.process(v);
+            }
             let mut lr = self.balance;
             if !self.motion.is_empty() {
                 let i = (self.age / u64::from(step)).min(self.motion.len() as u64 - 1) as usize;
@@ -368,6 +383,9 @@ impl Mixer {
                         Command::Play(Voice {
                             lane: lane.clone(),
                             follow: after_preview(pack, action, &sound.asset),
+                            low_pass: sound
+                                .low_pass_hz
+                                .map(|hz| Box::new(LowPass::new(hz, self.rate))),
                             sound,
                             mode: *mode,
                             bus: *bus,
@@ -491,9 +509,11 @@ mod tests {
                     repeat: true,
                 },
                 gain,
+                low_pass_hz: None,
                 asset: name.into(),
                 title: Text::default(),
             },
+            low_pass: None,
             mode: Mode::Loop,
             bus: Bus::Music,
             age: 0,
@@ -501,6 +521,33 @@ mod tests {
             release: None,
             balance: [1.; 2],
             motion: vec![],
+        }
+    }
+    #[test]
+    fn low_pass_keeps_its_history_across_blocks_but_not_replacements() {
+        for rate in [24_000, 48_000] {
+            let make = || {
+                let mut v = voice("stem", 0.25);
+                v.low_pass = Some(Box::new(LowPass::new(3000, rate)));
+                v
+            };
+            let mut whole = [0.; 128];
+            make().render(&mut whole, rate, 1.);
+            let mut split = [0.; 128];
+            let mut v = make();
+            v.render(&mut split[..10], rate, 1.);
+            v.render(&mut split[10..], rate, 1.);
+            assert_eq!(whole, split);
+            assert!(whole[0] < 0.1 && (whole[126] - 0.25).abs() < 1e-5);
+            let mut mixer = Mixer::new(rate);
+            mixer.voices.push(make());
+            mixer
+                .queue
+                .push_back((5, Command::Play(voice("stem", 0.25))));
+            let mut out = vec![];
+            mixer.render(64, &mut out);
+            assert_eq!(out[..10], whole[..10]);
+            assert!(out[10..].iter().all(|&v| v == 0.25));
         }
     }
     #[test]

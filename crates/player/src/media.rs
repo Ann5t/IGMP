@@ -29,6 +29,7 @@ type Stream = Box<dyn Iterator<Item = f32> + Send>;
 pub(crate) struct Sound {
     pub pcm: Pcm,
     pub gain: f32,
+    pub low_pass_hz: Option<u16>,
     pub asset: String,
     pub title: Text,
 }
@@ -365,6 +366,7 @@ impl Request<'_> {
                     return Ok(Sound {
                         pcm,
                         gain,
+                        low_pass_hz: c.low_pass_hz,
                         asset: c.asset.clone(),
                         title,
                     });
@@ -376,6 +378,7 @@ impl Request<'_> {
             return Ok(Sound {
                 pcm: assemble(bed, &clips, self.offset)?,
                 gain: 1.,
+                low_pass_hz: None,
                 asset,
                 title,
             });

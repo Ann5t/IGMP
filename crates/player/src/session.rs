@@ -15,17 +15,17 @@ use std::{
     time::Instant,
 };
 
-/// An optional opening hint, never a stored preference. The reserved key
-/// cannot collide with an identifier in a signed settings schema. Both the
-/// pack and a selected value must opt in. Never supply a timestamp or zone.
+/// Reserved hints exist only on Open and cannot collide with a signed setting.
+/// Local time additionally requires an explicit selection. Never send a zone.
 fn opening_settings(
     mut settings: Settings,
-    optional: &[String],
+    declares: impl Fn(&str) -> bool,
     minute: impl FnOnce() -> u32,
 ) -> Settings {
-    if optional.iter().any(|cap| cap == "local-time-1")
-        && settings.values().any(|value| value == "local-time-1")
-    {
+    if declares("low-pass-1") {
+        settings.insert("@low-pass-1".into(), "1".into());
+    }
+    if declares("local-time-1") && settings.values().any(|value| value == "local-time-1") {
         settings.insert("@local-minute".into(), minute().to_string());
     }
     settings
@@ -237,10 +237,14 @@ impl Session {
             metrics: Metrics::default(),
             package,
         };
-        let settings = opening_settings(settings, &session.package.release().optional, || {
-            use chrono::Timelike;
-            chrono::Local::now().num_seconds_from_midnight() / 60
-        });
+        let settings = opening_settings(
+            settings,
+            |name| session.package.release().declares(name),
+            || {
+                use chrono::Timelike;
+                chrono::Local::now().num_seconds_from_midnight() / 60
+            },
+        );
         session.event(Event::Open {
             seed,
             settings,
@@ -622,19 +626,35 @@ mod opening_tests {
     use super::*;
 
     #[test]
+    fn only_an_opted_in_pack_learns_it_can_request_filtering() {
+        let empty = Settings::new();
+        assert_eq!(
+            opening_settings(empty.clone(), |_| false, || panic!()),
+            empty
+        );
+        let hints = opening_settings(empty, |cap| cap == "low-pass-1", || panic!());
+        assert_eq!(hints["@low-pass-1"], "1");
+        assert!(!crate::identifier("@low-pass-1"));
+        let plain = Choice::new("a", 0.2);
+        let wire = serde_json::to_string(&plain).unwrap();
+        assert!(!wire.contains("low_pass_hz"));
+        assert_eq!(serde_json::from_str::<Choice>(&wire).unwrap(), plain);
+    }
+
+    #[test]
     fn local_time_is_explicit_open_only_and_does_not_touch_persistent_settings() {
-        let cap = vec!["local-time-1".to_owned()];
+        let cap = |name: &str| name == "local-time-1";
         let plain = Settings::from([("start".into(), "resume".into())]);
         assert_eq!(
-            opening_settings(plain.clone(), &cap, || panic!("no clock")),
+            opening_settings(plain.clone(), cap, || panic!("no clock")),
             plain
         );
-        let request = Settings::from([("start".into(), cap[0].clone())]);
+        let request = Settings::from([("start".into(), "local-time-1".into())]);
         assert_eq!(
-            opening_settings(request.clone(), &[], || panic!("no clock")),
+            opening_settings(request.clone(), |_| false, || panic!("no clock")),
             request
         );
-        let open = opening_settings(request.clone(), &cap, || 783);
+        let open = opening_settings(request.clone(), cap, || 783);
         assert_eq!(open["@local-minute"], "783");
         assert!(!request.contains_key("@local-minute"));
         assert!(!crate::identifier("@local-minute"));
