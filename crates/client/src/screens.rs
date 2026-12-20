@@ -24,7 +24,12 @@ impl Platform for Headless {
         Ok(self.0.clone())
     }
 }
-fn capture(w: &MinimalSoftwareWindow, name: &str, width: u32, height: u32) {
+fn capture(
+    w: &MinimalSoftwareWindow,
+    name: &str,
+    width: u32,
+    height: u32,
+) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
     slint::platform::update_timers_and_animations();
     let shot = w.take_snapshot().unwrap();
     assert_eq!((shot.width(), shot.height()), (width, height));
@@ -40,6 +45,7 @@ fn capture(w: &MinimalSoftwareWindow, name: &str, width: u32, height: u32) {
             .write_image_data(shot.as_bytes())
             .unwrap();
     }
+    shot
 }
 
 #[test]
@@ -95,7 +101,10 @@ fn four_layouts_use_the_same_touch_targets() {
                 )
                 .unwrap();
             let p = offer.prepare(r.terms().as_deref(), &token).unwrap();
-            let key = p.manifest().artwork.keys().next().unwrap();
+            let art_keys = &p.manifest().artwork;
+            let key = art_keys
+                .get_key_value("lake")
+                .map_or_else(|| art_keys.keys().next().unwrap(), |(k, _)| k);
             let pair = [
                 p.artwork(key, false, true, &token).unwrap(),
                 p.artwork(key, true, true, &token).unwrap(),
@@ -278,6 +287,36 @@ fn four_layouts_use_the_same_touch_targets() {
             slint::platform::update_timers_and_animations();
             clock.set(clock.get() + 225);
             capture(&window, &format!("home-{i}"), width, height);
+            // Exercise both languages with the controls and the second line visible.
+            // Keep the original single-line case for earlier soundscapes.
+            let mut status = s.clone();
+            let sound = status.current.as_mut().unwrap();
+            sound.show_detail = true;
+            if i == 0 {
+                sound.display.detail = Text::new(
+                    "Plains · Dusk · Clear · Heading home",
+                    "平原 · 日落 · 晴 · 回营地",
+                );
+            }
+            for (zh, lang) in [(true, "zh"), (false, "en")] {
+                status.zh = zh;
+                apply(&v, None, &status);
+                assert_eq!(
+                    v.get_status_line(),
+                    status.current.as_ref().unwrap().display.detail.get(zh)
+                );
+                let rendered = capture(&window, &format!("status-{i}-{lang}"), width, height);
+                // A space keeps the second line and its layout, but draws no glyphs.
+                let detail = v.get_status_line();
+                v.set_status_line(" ".into());
+                let blank = window.take_snapshot().unwrap();
+                v.set_status_line(detail);
+                assert!(
+                    rendered.as_bytes() != blank.as_bytes(),
+                    "invisible status for {i}-{lang} at {width}x{height}"
+                );
+            }
+            apply(&v, Some(&status), &s);
             let key = if small { 48.0 } else { 60.0 };
             let edge = if small { 42.0 } else { 0.0 }
                 + if height < 400 {

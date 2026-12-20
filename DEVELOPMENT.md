@@ -69,7 +69,9 @@ apksigner sign --ks "$env:IGMP_KEYSTORE" --out out/IGMP-0.1.22-Android.apk out/I
 apksigner verify --verbose --print-certs out/IGMP-0.1.22-Android.apk
 ```
 
-发布前检查最终文件中的开发机路径，必要时用 Rust 的 `--remap-path-prefix` 重新编译。安卓脚本会在发行构建中映射用户和项目路径。Android Skia 的上游、声明和许可证见 [NATIVE-NOTICES.txt](platforms/mobile/NATIVE-NOTICES.txt)。预览版使用 Rust 1.100.1、Slint 1.19.1 及 rust-skia 0.157.0 的 Android 预编译库。
+检查最终包中的开发机路径时，也要解开 `library/blobs` 逐项扫描。安卓脚本映射宿主路径，但在此之前声景算法已单独编译。构建声景前通过 `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS` 为开发机用户目录和源码路径传入 Rust 的 `--remap-path-prefix`。重编译后重新签署目录，三端使用同一份目录。不要直接改已签名的内容。
+
+Android Skia 的上游、声明和许可证见 [NATIVE-NOTICES.txt](platforms/mobile/NATIVE-NOTICES.txt)。预览版使用 Rust 1.100.1、Slint 1.19.1 及 rust-skia 0.157.0 的 Android 预编译库。
 
 在两份干净的 Git 工作树中核对版本，以实际 Cargo 缓存目录替换占位路径。下面的工具只打包 Git 提交内的两个源码树和与锁文件摘要一致的依赖归档，不会读取游戏音频或签名密钥。
 

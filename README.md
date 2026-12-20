@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screens/lake.png" width="740" alt="湖边的木屋亮起了灯，播放器显示 Sweden，下方是音量、暂停和设置">
+  <img src="docs/screens/lake.png" width="740" alt="日落时的湖畔，曲名下显示玩家正返回营地">
 </p>
 
 切出游戏去工作，湖边还在下雨。过了很久，音乐又慢慢响了起来。IGMP（Immersive Game Music Player）想留住的就是这种感觉。
@@ -23,13 +23,15 @@
 
 ## 下载预览版
 
-[Android APK](https://github.com/Ann5t/IGMP/releases/download/v0.1.21-preview.1/IGMP-0.1.21-Android.apk) · [Windows 安装程序](https://github.com/Ann5t/IGMP/releases/download/v0.1.21-preview.1/IGMP-0.1.21-Windows-x64-Setup.exe) · [Linux DEB](https://github.com/Ann5t/IGMP/releases/download/v0.1.21-preview.1/IGMP-0.1.21-Linux-amd64.deb)
+**0.1.22-preview.1**　[Android APK](https://github.com/Ann5t/IGMP/releases/download/v0.1.22-preview.1/IGMP-0.1.22-Android.apk) · [Windows 安装程序](https://github.com/Ann5t/IGMP/releases/download/v0.1.22-preview.1/IGMP-0.1.22-Windows-x64-Setup.exe) · [Linux DEB](https://github.com/Ann5t/IGMP/releases/download/v0.1.22-preview.1/IGMP-0.1.22-Linux-amd64.deb)
 
-Android 8.0+ 支持 ARM64 和 x86_64。Windows 10+ 需要 x64，安装程序未签名。Linux 需要 x86_64、glibc 2.35+ 和图形桌面。[便携包、校验值、对应源码与版本说明](https://github.com/Ann5t/IGMP/releases/tag/v0.1.21-preview.1)。
+Android 8.0+ 支持 ARM64 和 x86_64。Windows 10+ 需要 x64，安装程序未签名。Linux 需要 x86_64、glibc 2.35+ 和图形桌面。[便携包、校验值、对应源码与版本说明](https://github.com/Ann5t/IGMP/releases/tag/v0.1.22-preview.1)。
+
+**从 0.1.21 升级**　覆盖安装后，在「本机声景库」分别点「更新 → 确认并播放」。已用过的声景保留原修订，更新后才能听到 r12 的变化。首次使用的声景直接从 r12 开始。
 
 ## 第一次听
 
-启动播放器，在「本机声景库」选一个声景，点「播放」。静置后控件自动隐藏，轻触画面或移动鼠标就能唤回。用当前源码搭配 r12 声景时，曲名下还能看到正在发生的事。
+启动播放器，在「本机声景库」选一个声景，点「播放」。静置后控件自动隐藏，曲名下仍能看到玩家动作或回合。轻触画面或移动鼠标就能唤回控件。
 
 ### Minecraft Java 版 · 湖畔
 
@@ -37,27 +39,27 @@ Android 8.0+ 支持 ARM64 和 x86_64。Windows 10+ 需要 x64，安装程序未�
 
 首次使用请阅读资源说明，确认有权使用后点「同意并播放」。播放器优先读取本地音频，联网时从官方服务器按需获取缺少的文件。原曲还没准备好时，可能先听到一段合成示例。
 
-源码版的 Minecraft r12 默认跟随一名玩家。采木、搭屋、进洞、回家都会改变耳边的声音。想只听环境，把「设置 → 自动世界」改成「仅漫游」。同曲优先选用已核对的官方高码率编码，默认世界的游戏音频约 400 MiB。
+Minecraft r12 默认跟随一名模拟玩家。采木、搭屋、进洞、回家都会改变耳边的声音。想只听环境和音乐，把「设置 → 自动世界」改成「仅漫游」。同曲优先选用已核对的官方高码率编码，默认世界的游戏音频约 400 MiB。
 
 [试听细雨示例](https://ann5t.github.io/igmp-site/?scene=rain) · [版本与曲目](docs/Java版调研.md) · [资源重试](docs/内部试听.md#第一次听)
 
 ### 云顶之弈 S10 · 强音争霸
 
 <p align="center">
-  <img src="docs/screens/stage.png" width="740" alt="舞台中央是一张唱片，下方显示当前的旋律、和声与鼓组">
+  <img src="docs/screens/stage.png" width="740" alt="舞台上的乐队组合和第 3-4 回合选秀，第二批即将入场">
 </p>
 
 从序曲开始，模拟对局中的阵容会改变旋律、和声与鼓点。暂停保留当前进度。在设置里点「下一局」，或换到其他声景再切回来，就会开一局新的。
 
 默认听到的是原创合成分轨，可以离线播放。要听游戏分轨，请导入自己有权使用的文件。只听 S10 不会请求 Minecraft 音频。
 
-源码版的 S10 r12 让八名玩家共用一个卡池，各自经营阵容。你跟随其中一人，能看到当前回合、选秀批次和最终名次。乐队收尾后，下一局从序曲开始。r10 起导入的立体声 WAV 可以继续用。上方 0.1.21 下载版仍使用旧版 PCM 分轨。
+S10 r12 让八名模拟玩家共用一个卡池，各自经营阵容。你跟随其中一人，能看到当前回合、选秀批次和最终名次。乐队收尾后，下一局从序曲开始。可以导入立体声 WAV，之前导入的 PCM 分轨也能继续用。
 
 [试听舞台示例](https://ann5t.github.io/igmp-site/?scene=remix) · [分轨导入与播放](docs/S10使用与验证.md)
 
 ## 在源码工作区运行
 
-播放器处理界面、混音、缓存和后台播放。[声景库](https://github.com/Ann5t/IGMP-Soundscapes) 提供规则、风景和原创试听。两个仓库放在同一父目录。当前使用本机生成的声景库，公开在线更新尚未开放。
+播放器处理界面、混音、缓存和后台播放。[声景库](https://github.com/Ann5t/IGMP-Soundscapes) 提供规则、风景和原创试听。简单声景可以只写曲目表。这两个声景把模拟算法编译成 WebAssembly（WASM），让三端在本机运行同一套规则，无需浏览器。两个仓库放在同一父目录。公开预览版使用随包声景库，尚未开放在线更新。
 
 准备 Git、Rust stable 和 Python 3.11+。Windows 需要 MSVC，Linux 需要[桌面构建依赖](DEVELOPMENT.md#windows-与-linux)。从空目录执行下面的命令。首次构建需要联网。播放器只在选择 Minecraft 并确认资源说明后，才按需获取游戏音频。
 
