@@ -4,7 +4,7 @@
 
 这里保留了原型迭代时的版本记录。文中的 out 文件均为本地生成物，仓库没有预编译安装包。不同阶段的耗时和资源量仅对应当时的构建与设备。
 
-## 0.1.22-preview.1 本机构建
+## 0.1.23-preview.1 本机构建
 
 本节命令使用当前源码的版本号。已发布的安装包及其适用范围见[下载预览版](README.md#下载预览版)。
 
@@ -34,7 +34,7 @@ cargo run --locked --release -p igmp -- --library ../IGMP-Soundscapes/out/previe
 
 ```powershell
 python -B tools/runtime_notices.py windows --soundscapes ../IGMP-Soundscapes --output out/windows-notices.zip
-python -B tools/preview.py --portable out/IGMP-0.1.22-Windows-x64 --notices out/windows-notices.zip --packages
+python -B tools/preview.py --portable out/IGMP-0.1.23-Windows-x64 --notices out/windows-notices.zip --packages
 pwsh -File tools/windows-install.ps1 -CheckOnly
 ```
 
@@ -44,8 +44,8 @@ pwsh -File tools/windows-install.ps1 -CheckOnly
 
 ```sh
 python3 -B tools/runtime_notices.py linux --soundscapes ../IGMP-Soundscapes --output out/linux-notices.zip
-sh tools/desktop-package.sh --portable out/IGMP-0.1.22-Linux-x86_64 --notices out/linux-notices.zip
-dpkg-deb -f out/IGMP-0.1.22-Linux-amd64.deb Depends
+sh tools/desktop-package.sh --portable out/IGMP-0.1.23-Linux-x86_64 --notices out/linux-notices.zip
+dpkg-deb -f out/IGMP-0.1.23-Linux-amd64.deb Depends
 ```
 
 **Android** 配好下文的 SDK、NDK 和 JDK 后运行。产物 `out/igmp-listening-preview.apk` 使用本地调试签名，包名 `dev.igmp.listening`。包含 arm64-v8a 和 x86_64。升级保留数据需要相同签名。
@@ -59,14 +59,16 @@ pwsh -File tools/android-preview.ps1 -Bundled -Notices out/android-notices.zip
 
 ### 公开预览版
 
+请用同一份声景源码生成和核验依赖通知。打包时还会逐项对照两个仓库的锁定版本。声景仓库默认在播放器旁的 `../IGMP-Soundscapes`，如位置不同，Python 和 Linux 打包命令加 `--soundscapes DIR`，Android 加 `-Soundscapes DIR`。默认声景目录为 `DIR/out/preview`，`--catalog` 或 `-Catalog` 只更换声景目录。单独检查 Windows 通知可运行 `python -B tools/runtime_notices.py windows --check out/windows-notices.zip --soundscapes ../IGMP-Soundscapes`。
+
 源码包包括同一版本的两个仓库和 `cargo/` 中未修改的依赖源码归档。解压后进入 `IGMP/`，从上面的声景库构建指令开始。Cargo 默认按锁文件取依赖，构建工具及平台 SDK 仍需单独安装。自编译时会生成自己的声景校验密钥。
 
 Android 发布构建使用 `dev.igmp.player`，关闭调试并同时打包两种 ABI。先按上节生成通知，再执行下列命令。最后两步使用自己的发行密钥，示例假定已设置 `IGMP_KEYSTORE` 并将 Android Build Tools 35.0.0 加入 PATH。签名口令由工具提示输入。私钥和口令不要放进仓库或安装包。
 
 ```powershell
 pwsh -File tools/android-preview.ps1 -Bundled -Release -Notices out/android-notices.zip
-apksigner sign --ks "$env:IGMP_KEYSTORE" --out out/IGMP-0.1.22-Android.apk out/IGMP-0.1.22-Android-unsigned.apk
-apksigner verify --verbose --print-certs out/IGMP-0.1.22-Android.apk
+apksigner sign --ks "$env:IGMP_KEYSTORE" --out out/IGMP-0.1.23-Android.apk out/IGMP-0.1.23-Android-unsigned.apk
+apksigner verify --verbose --print-certs out/IGMP-0.1.23-Android.apk
 ```
 
 检查最终包中的开发机路径时，也要解开 `library/blobs` 逐项扫描。安卓脚本映射宿主路径，但在此之前声景算法已单独编译。构建声景前通过 `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS` 为开发机用户目录和源码路径传入 Rust 的 `--remap-path-prefix`。重编译后重新签署目录，三端使用同一份目录。不要直接改已签名的内容。
@@ -76,7 +78,7 @@ Android Skia 的上游、声明和许可证见 [NATIVE-NOTICES.txt](platforms/mo
 在两份干净的 Git 工作树中核对版本，以实际 Cargo 缓存目录替换占位路径。下面的工具只打包 Git 提交内的两个源码树和与锁文件摘要一致的依赖归档，不会读取游戏音频或签名密钥。
 
 ```sh
-python -B tools/release_sources.py --soundscapes ../IGMP-Soundscapes --cache /path/to/cargo/registry/cache/index.crates.io-1949cf8c6b5b557f --output out/IGMP-0.1.22-Source.zip
+python -B tools/release_sources.py --soundscapes ../IGMP-Soundscapes --cache /path/to/cargo/registry/cache/index.crates.io-1949cf8c6b5b557f --output out/IGMP-0.1.23-Source.zip
 ```
 
 **可选的联网复测**。默认使用「本机声景库」。有可信的 HTTPS 测试目录时，桌面打包参数可增加 `--updates-url HTTPS_BASE`，Android 增加 `-UpdatesUrl HTTPS_BASE`。地址末尾不带斜杠。服务器提供 `catalog.json` 与 `blobs/<sha256>`，目录签名要匹配构建时固定的公钥。更新前保留仍有效的旧修订。公开仓库的源码页不能充当这个地址。签名密钥留在签名端。游戏音频按各包声明的来源另行准备。
@@ -121,7 +123,7 @@ adb -s $serial shell am start -W -n dev.igmp.preview/.Main
 
 ### 复测
 
-- 对照协议和两款游戏，在配套仓库执行 `python -B tools/verify.py --player ../IGMP --seconds 28800`。实际使用的播放器目录可以显式替换。每次验证使用 `out/tests/` 下独立的临时目录和测试密钥，不会重写手动测试目录或试听目录。
+- 对照协议和两款游戏，在配套仓库执行 `python -B tools/verify.py --player ../IGMP --seconds 28800`。实际使用的播放器目录可以显式替换。检查会用一秒钟的 44.1 kHz 合成分轨单独验证左右声道，再按指定时长验证默认播放。实际渲染帧与静音时间相加必须达到目标。每次验证使用 `out/tests/` 下独立的临时目录和测试密钥，不会重写手动测试目录或试听目录。
 - 在已登录的 Windows 桌面运行 `cargo test --locked -p igmp --bin igmp --features windows-media-tests owned_session_receives_remote_controls -- --test-threads=1`。应有一个测试通过。它只控制自己的系统媒体会话，不发送全局按键。无交互桌面的测试环境使用默认功能。
 - 验证完整静默间歇时运行 `cargo test --locked --release -p igmp-player --test transport twenty_minute_rest_reopens_the_device_on_its_own -- --ignored --nocapture`。该测试按墙钟等候 20 分钟，使用模拟设备回调。
 - 已留存前后两份用同一公钥签署的本地目录时，可用 `cargo run --locked --release -p igmp-player --example revisions -- <旧目录> <新目录> https://resources.download.minecraft.net <只读对象目录>`。测试在临时目录模拟镜像丢失、恢复、明确选择更新与离线回退。命令只在本机运行，外部请求计数应为零。

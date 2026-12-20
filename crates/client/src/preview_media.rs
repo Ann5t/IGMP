@@ -32,7 +32,7 @@ const NOTES: &[Note] = &[
         manifests: &[MC_R12, MC_R12_HARMONY],
         labels: (
             "Official audio downloads after consent\nDefault world · ~400 MiB",
-            "确认后下载官方音频，默认世界约 400 MiB",
+            "确认后下载官方音频\n默认世界约 400 MiB",
         ),
         offline: Some(LOCAL_AUDIO),
     },
@@ -41,7 +41,7 @@ const NOTES: &[Note] = &[
         manifests: &[MC_R11],
         labels: (
             "Official audio downloads after consent\nDefault world · ~399 MiB",
-            "确认后下载官方音频，默认世界约 399 MiB",
+            "确认后下载官方音频\n默认世界约 399 MiB",
         ),
         offline: Some(LOCAL_AUDIO),
     },

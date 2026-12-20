@@ -23,11 +23,13 @@
 
 ## 下载预览版
 
-**0.1.22-preview.1**　[Android APK](https://github.com/Ann5t/IGMP/releases/download/v0.1.22-preview.1/IGMP-0.1.22-Android.apk) · [Windows 安装程序](https://github.com/Ann5t/IGMP/releases/download/v0.1.22-preview.1/IGMP-0.1.22-Windows-x64-Setup.exe) · [Linux DEB](https://github.com/Ann5t/IGMP/releases/download/v0.1.22-preview.1/IGMP-0.1.22-Linux-amd64.deb)
+**0.1.23-preview.1**　[Android APK](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Android.apk) · [Windows 安装程序](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Windows-x64-Setup.exe) · [Linux DEB](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Linux-amd64.deb)
 
-Android 8.0+ 支持 ARM64 和 x86_64。Windows 10+ 需要 x64，安装程序未签名。Linux 需要 x86_64、glibc 2.35+ 和图形桌面。[便携包、校验值、对应源码与版本说明](https://github.com/Ann5t/IGMP/releases/tag/v0.1.22-preview.1)。
+Android 8.0+ 支持 ARM64 和 x86_64。Windows 10+ 需要 x64，安装程序未签名。Linux 需要 x86_64、glibc 2.35+ 和图形桌面。[便携包、校验值、对应源码与版本说明](https://github.com/Ann5t/IGMP/releases/tag/v0.1.23-preview.1)。
 
-**从 0.1.21 升级**　覆盖安装后，在「本机声景库」分别点「更新 → 确认并播放」。已用过的声景保留原修订，更新后才能听到 r12 的变化。首次使用的声景直接从 r12 开始。
+**从 0.1.22 升级**　直接覆盖安装。便携版请解压到新目录。两款声景仍为 r12，保留原有设置、缓存和分轨。若从 0.1.21 沿用旧声景，在「本机声景库」为每项点「更新 → 确认并播放」。
+
+**这版改了什么**　播放前能看到音频来源和下载量。暂停时可以补齐资源、改设置、连续切歌。环境音调到零后，长留白会让音频设备休息。强音争霸手动开新局时，上一局的伴奏会更快淡出。
 
 ## 第一次听
 

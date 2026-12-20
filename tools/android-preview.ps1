@@ -4,9 +4,10 @@ param(
     [switch]$X86Only,
     [switch]$Bundled,
     [switch]$Release,
-    [int]$Code = 22,
+    [int]$Code = 23,
     [string]$UpdatesUrl = '',
-    [string]$Notices = ''
+    [string]$Notices = '',
+    [string]$Soundscapes = ''
 )
 # -Bundled is the independent listening preview. The original debug flavor still supports ADB pairing.
 $ErrorActionPreference = 'Stop'
@@ -15,7 +16,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if ($Release -and (!$Bundled -or $Lab -or $X86Only -or !$Notices)) {
     throw 'A release needs -Bundled, both ABIs and -Notices. Lab mode is private.'
 }
-if (!$Catalog) { $Catalog = Join-Path $root '../IGMP-Soundscapes/out/preview' }
+if (!$Soundscapes) { $Soundscapes = Join-Path $root '../IGMP-Soundscapes' }
+if (!$Catalog) { $Catalog = Join-Path $Soundscapes 'out/preview' }
 $key = (Get-Content -Raw -LiteralPath (Join-Path $Catalog 'public.hex')).Trim()
 if ($key -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid preview key' }
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
@@ -59,7 +61,7 @@ $Catalog = (Resolve-Path -LiteralPath $Catalog).Path
 if ($Notices) {
     if (!$Bundled) { throw 'Notices require a bundled preview.' }
     $Notices = (Resolve-Path -LiteralPath $Notices).Path
-    python -B "$root/tools/runtime_notices.py" android --check $Notices
+    python -B "$root/tools/runtime_notices.py" android --check $Notices --soundscapes $Soundscapes
     if ($LASTEXITCODE) { throw 'Invalid Android dependency notices.' }
 }
 $src = "platforms/mobile"

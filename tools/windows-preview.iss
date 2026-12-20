@@ -62,7 +62,7 @@ zhcn.ButtonOK=确定
 zhcn.ExitSetupTitle=退出安装
 zhcn.ExitSetupMessage=安装尚未完成。现在退出吗？
 zhcn.WizardReady=准备安装
-zhcn.ReadyLabel1=将为当前用户安装 [name/ver] 和两个可离线试听的声景。
+zhcn.ReadyLabel1=将为当前用户安装 [name/ver] 和两款声景的合成示例。确认后 Minecraft 默认世界会下载约 400 MiB 音频。
 zhcn.ReadyLabel2b=如果旧版仍在运行，请先从托盘退出。点击「安装」继续。
 zhcn.WizardInstalling=正在安装
 zhcn.InstallingLabel=正在安装 [name] 和声景库，请稍候。
@@ -76,7 +76,7 @@ zhcn.UninstallAppFullTitle=卸载 %1
 zhcn.ConfirmUninstall=确认卸载 %1 和随附声景吗？本机的设置、缓存和播放记录将保留。
 zhcn.UninstallStatusLabel=正在卸载 %1，请稍候。
 zhcn.UninstalledAll=%1 已卸载。
-en.ReadyLabel1=Install [name/ver] and two offline soundscapes for this user.
+en.ReadyLabel1=Install [name/ver] with two synthesized demos. The default Minecraft world downloads about 400 MiB of audio after confirmation.
 en.ReadyLabel2b=Exit the previous version from the system tray before installing.
 
 [Files]
