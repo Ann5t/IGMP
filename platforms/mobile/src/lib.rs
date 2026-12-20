@@ -112,6 +112,27 @@ struct Media {
     label: String,
     zh: bool,
 }
+
+impl Media {
+    fn update(
+        last: &mut Option<Self>,
+        snapshot: &Snapshot,
+        release_focus: impl FnOnce(),
+        publish: impl FnOnce(&Self),
+    ) {
+        // A failed resume can claim focus and end in the same paused state.
+        // Keep this ordered with claim(), independent of notification changes.
+        if !snapshot.playing() && snapshot.loading.is_none() {
+            release_focus();
+        }
+        let info = Self::from(snapshot);
+        if last.as_ref() != Some(&info) {
+            publish(&info);
+            *last = Some(info);
+        }
+    }
+}
+
 impl From<&Snapshot> for Media {
     fn from(s: &Snapshot) -> Self {
         let zh = s.zh;
@@ -200,16 +221,12 @@ impl Host {
         let status = app.clone();
         let mut last = None;
         let owner = Controller::start(store, open, app.flag("chinese"), move |s| {
-            let info = Media::from(&s);
-            // A failed resume can claim focus and end in the same paused state.
-            // Keep this ordered with claim(), independent of notification changes.
-            if !s.playing() && s.loading.is_none() {
-                status.release_focus();
-            }
-            if last.as_ref() != Some(&info) {
-                status.publish(&info);
-                last = Some(info);
-            }
+            Media::update(
+                &mut last,
+                &s,
+                || status.release_focus(),
+                |info| status.publish(info),
+            );
             updates.publish(s);
         })?;
         Ok(Self { owner, ui, app })
@@ -297,6 +314,28 @@ pub extern "system" fn Java_dev_igmp_preview_Host_action(_: JNIEnv, _: JClass, c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_pause_still_releases_focus_but_preparing_keeps_it() {
+        let mut last = None;
+        let mut releases = 0;
+        let mut phases = Vec::new();
+        let mut snapshot = Snapshot {
+            phase: Phase::Paused,
+            ..Snapshot::default()
+        };
+        for loading in [None, None, Some("next".into())] {
+            snapshot.loading = loading;
+            Media::update(
+                &mut last,
+                &snapshot,
+                || releases += 1,
+                |m| phases.push(m.phase),
+            );
+        }
+        assert_eq!(releases, 2);
+        assert_eq!(phases, [3, 1]);
+    }
 
     #[test]
     fn a_paused_switch_reports_preparing_until_interrupted() {
