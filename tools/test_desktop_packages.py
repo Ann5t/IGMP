@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import desktop_packages as desktop
@@ -18,6 +19,7 @@ class Packaging(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        self.dependencies = self.enterContext(patch.object(notices, "dependencies", return_value={"sound-1.0"}))
         self.stage = self.root / "stage"
         self.zip = self.stage / "THIRD-PARTY.zip"
         (self.stage / "library/blobs").mkdir(parents=True)
@@ -70,6 +72,22 @@ class Packaging(unittest.TestCase):
                 docs.writestr(entry, "unexpected")
             with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "Unexpected"):
                 desktop.payload(self.stage, False)
+
+    def test_staging_rejects_outdated_missing_and_extra_versions_even_with_a_matching_index(self):
+        (self.stage / "IGMP.exe").write_bytes(b"fake")
+        with ZipFile(self.zip, "w") as docs:
+            docs.writestr("INDEX.txt", "IGMP · Cargo dependency notices\nTarget: windows\n"
+                          "sound-1.0    MIT\ncommon-1.0    MIT\n")
+            docs.writestr("sound-1.0/LICENSE", "notice")
+            docs.writestr("common-1.0/LICENSE", "notice")
+        for required, mismatch in [
+            ({"common-1.0", "sound-2.0"}, "sound-2.0"),
+            ({"common-1.0", "sound-1.0", "new-1.0"}, "new-1.0"),
+            ({"common-1.0"}, "sound-1.0"),
+        ]:
+            self.dependencies.return_value = required
+            with self.subTest(required=required), self.assertRaisesRegex(ValueError, mismatch):
+                desktop.payload(self.stage, True)
 
     def test_review_rejects_missing_pins_and_tampered_fetched_documents(self):
         with self.assertRaisesRegex(ValueError, "Refresh"):

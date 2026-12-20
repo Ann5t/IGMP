@@ -25,7 +25,7 @@ def version():
     return value
 
 
-def payload(stage, windows):
+def payload(stage, windows, soundscapes=None):
     """Only use a fresh, explicitly staged app, never the preview signing directory."""
     top = {"LICENSE", "README.md", "THIRD-PARTY.zip", "library/catalog.json"}
     top |= {"IGMP.exe"} if windows else {"igmp", "igmp.png"}
@@ -45,7 +45,7 @@ def payload(stage, windows):
         paths.append(p)
     if not top <= {p.relative_to(stage).as_posix() for p in paths} or len(paths) <= len(top):
         raise ValueError("Incomplete listening preview")
-    check_notices(stage / "THIRD-PARTY.zip", "windows" if windows else "linux")
+    check_notices(stage / "THIRD-PARTY.zip", "windows" if windows else "linux", soundscapes)
     return paths
 
 
@@ -120,12 +120,12 @@ def debian(stage, out, number, files):
     subprocess.run(["dpkg-deb", "--info", target], check=True)
 
 
-def package(stage):
+def package(stage, soundscapes=None):
     windows = os.name == "nt"
     if not windows and sys.platform != "linux":
         raise ValueError("Use --portable alone on this platform")
     stage = stage.resolve(strict=True)
-    files = payload(stage, windows)
+    files = payload(stage, windows, soundscapes)
     number = version()
     stem = f"IGMP-{number}-" + ("Windows-x64" if windows else "Linux-x86_64")
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:

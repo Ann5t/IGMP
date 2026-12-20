@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import harmony_preview as preview
@@ -16,6 +17,7 @@ class HarmonyPreview(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.dependencies = self.enterContext(patch("runtime_notices.dependencies", return_value={"dep-1"}))
         self.lib = self.root / "library"
         (self.lib / "blobs").mkdir(parents=True)
         (self.lib / "catalog.json").write_bytes(b"catalog")
@@ -62,6 +64,13 @@ class HarmonyPreview(unittest.TestCase):
         self.module["requestPermissions"].append({"name": "ohos.permission.MICROPHONE"})
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_rejects_outdated_notices_before_assembly_and_during_verification(self):
+        self.dependencies.return_value = {"dep-2"}
+        with self.assertRaisesRegex(ValueError, "dep-2"):
+            self.verify()
+        with self.assertRaisesRegex(ValueError, "dep-2"):
+            preview.build(self.root / "new", self.root, self.notices, self.root, None)
 
     def test_rejects_android_output_and_changed_blob(self):
         self.so.write_bytes(self.so.read_bytes() + b"libaaudio.so\0")

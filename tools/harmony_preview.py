@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
-from runtime_notices import ROOT, check
+from runtime_notices import DEFAULT_SOUNDSCAPES, ROOT, check
 
 SOURCE = ROOT / "platforms/harmony/project"
 TRIPLE = "aarch64-unknown-linux-ohos"
@@ -45,8 +45,8 @@ def inventory(library):
     return entries
 
 
-def verify(hap, library, notices, binary):
-    check(notices, "harmony")
+def verify(hap, library, notices, binary, soundscapes=None):
+    check(notices, "harmony", soundscapes)
     files = inventory(library)
     files["LICENSE"] = sha256((ROOT / "LICENSE").read_bytes()).hexdigest()
     files["THIRD-PARTY.zip"] = sha256(notices.read_bytes()).hexdigest()
@@ -82,10 +82,10 @@ def verify(hap, library, notices, binary):
     print(f"Verified {len(files)-3} library objects, permissions and ARM64 OHAudio binary")
 
 
-def build(project, catalog, notices, studio, toolchain):
+def build(project, catalog, notices, studio, toolchain, soundscapes=None):
     if project.exists():
         raise FileExistsError("Choose a new project directory to preserve your signing configuration")
-    check(notices, "harmony")
+    check(notices, "harmony", soundscapes)
     pin = (catalog / "public.hex").read_text(encoding="ascii").strip()
     if not re.fullmatch("[a-f0-9]{64}", pin):
         raise ValueError("Expected a local preview public key")
@@ -138,20 +138,24 @@ def build(project, catalog, notices, studio, toolchain):
                     "-p", "module=entry@default", "-p", "buildMode=debug", "assembleHap",
                     "--no-daemon"], cwd=project, env=env, check=True)
     hap = project / "entry/build/default/outputs/default/entry-default-unsigned.hap"
-    verify(hap, project / "entry/src/main/resources/rawfile/library", notices, project / "entry" / LIB)
+    verify(hap, project / "entry/src/main/resources/rawfile/library", notices, project / "entry" / LIB,
+           soundscapes)
     print(f"Unsigned debug HAP: {hap}\nOpen {project} in DevEco to sign for your device.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=Path)
-    parser.add_argument("--catalog", type=Path, default=ROOT.parent / "IGMP-Soundscapes/out/preview")
+    parser.add_argument("--soundscapes", type=Path, default=DEFAULT_SOUNDSCAPES,
+                        help="Soundscape checkout for the default catalog and dependency notices")
+    parser.add_argument("--catalog", type=Path, help="Override the checkout's out/preview catalog")
     parser.add_argument("--notices", required=True, type=Path)
     parser.add_argument("--studio", type=Path, default=Path("C:/Program Files/Huawei/DevEco Studio"))
     parser.add_argument("--toolchain", help="Optional Rust toolchain with the OHOS target installed")
     args = parser.parse_args()
-    build(args.project.absolute(), args.catalog.resolve(), args.notices.resolve(),
-          args.studio.resolve(), args.toolchain)
+    catalog = args.catalog or args.soundscapes / "out/preview"
+    build(args.project.absolute(), catalog.resolve(), args.notices.resolve(),
+          args.studio.resolve(), args.toolchain, args.soundscapes)
 
 
 if __name__ == "__main__":

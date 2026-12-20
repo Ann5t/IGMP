@@ -16,6 +16,7 @@ import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SOUNDSCAPES = ROOT.parent / "IGMP-Soundscapes"
 TARGETS = {
     "windows": ("x86_64-pc-windows-msvc",),
     "linux": ("x86_64-unknown-linux-gnu",),
@@ -96,8 +97,8 @@ def collect(required, review, output, platform):
     print(f"{len(required)} dependency versions with documents in {output.name}")
 
 
-def check(path, platform):
-    """Reject another target's notices or unrelated files before making an installer."""
+def check(path, platform, soundscapes=None):
+    """Match a safe, self-consistent archive to both checkouts' locked dependencies."""
     with ZipFile(path) as docs:
         names = docs.namelist()
         if (len(names) < 2 or len(set(names)) != len(names) or "INDEX.txt" not in names
@@ -120,20 +121,25 @@ def check(path, platform):
             found.add(name.partition("/")[0])
         if found != listed or docs.testzip():
             raise ValueError("Dependency documents do not match the index")
+    required = dependencies(platform, soundscapes or DEFAULT_SOUNDSCAPES)
+    if found != required:
+        raise ValueError(f"Regenerate {platform} notices for the current dependencies. "
+                         f"Missing: {sorted(required - found)}. Extra: {sorted(found - required)}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=TARGETS)
-    parser.add_argument("--soundscapes", type=Path)
+    parser.add_argument("--soundscapes", type=Path,
+                        help="Soundscape checkout (defaults to ../IGMP-Soundscapes for --check)")
     parser.add_argument("--check", type=Path, help="Verify an existing archive without rebuilding")
     parser.add_argument("--review", type=Path, default=ROOT / "out")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.check:
-        if args.output or args.soundscapes:
-            parser.error("Use --check alone with the target")
-        check(args.check, args.platform)
+        if args.output:
+            parser.error("Cannot combine --check and --output")
+        check(args.check, args.platform, args.soundscapes)
         return
     if not args.output or not args.soundscapes:
         parser.error("Generation requires --soundscapes and --output")
@@ -142,7 +148,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
         path = Path(tmp) / args.output.name
         collect(required, args.review, path, args.platform)
-        check(path, args.platform)
+        check(path, args.platform, args.soundscapes)
         path.replace(args.output)
 
 

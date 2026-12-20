@@ -93,8 +93,9 @@ def portable(catalog, executable, destination, env, notices=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--catalog", type=Path,
-                        default=ROOT.parent / "IGMP-Soundscapes/out/preview")
+    parser.add_argument("--soundscapes", type=Path, default=ROOT.parent / "IGMP-Soundscapes",
+                        help="Soundscape checkout for the default catalog and dependency notices")
+    parser.add_argument("--catalog", type=Path, help="Override the checkout's out/preview catalog")
     parser.add_argument("--objects", type=Path, action="append", default=[],
                         help="Optional read-only roots for existing object caches")
     parser.add_argument("--portable", type=Path, metavar="NEW_DIRECTORY",
@@ -115,8 +116,8 @@ def main():
         parser.error("--updates-url requires --portable and a plain HTTPS base without a trailing slash")
     if args.notices:
         from runtime_notices import check
-        check(args.notices, "windows" if os.name == "nt" else "linux")
-    library = args.catalog.resolve(strict=True)
+        check(args.notices, "windows" if os.name == "nt" else "linux", args.soundscapes)
+    library = (args.catalog or args.soundscapes / "out/preview").resolve(strict=True)
     key = (library / "public.hex").read_text(encoding="ascii").strip()
     if not re.fullmatch("[0-9a-f]{64}", key) or not (library / "library/catalog.json").is_file():
         parser.error("invalid local catalog")
@@ -145,7 +146,7 @@ def main():
         portable(library, binary, stage, env, args.notices)
         if args.packages:
             from desktop_packages import package
-            package(stage)
+            package(stage, args.soundscapes)
         return
     shutil.copy2(binary, dest)
     print(f"Private listening preview: {dest}")
