@@ -116,6 +116,7 @@ fn validate(action: &Action, at: u64, now: u64, rate: u32, pack: &Package) -> Re
 }
 
 struct Release {
+    start: f32,
     frames: u32,
     cursor: u32,
     curve: Vec<f32>,
@@ -128,11 +129,11 @@ impl Release {
         let t = self.cursor as f32 / self.frames as f32;
         self.cursor += 1;
         if self.curve.is_empty() {
-            return Some(1. - t);
+            return Some(self.start * (1. - t));
         }
         let p = t * (self.curve.len() - 1) as f32;
         let i = (p as usize).min(self.curve.len() - 2);
-        Some(self.curve[i] + p.fract() * (self.curve[i + 1] - self.curve[i]))
+        Some(self.start * (self.curve[i] + p.fract() * (self.curve[i + 1] - self.curve[i])))
     }
 }
 /// A prepared preview can cover the first download. Only an opted-in
@@ -200,13 +201,17 @@ struct Voice {
 }
 impl Voice {
     fn stop(&mut self, frames: u32, curve: Vec<f32>) {
-        if self.release.is_none() || frames == 0 {
-            self.release = Some(Release {
-                frames,
-                cursor: 0,
-                curve,
-            });
-        }
+        let start = match &mut self.release {
+            Some(r) if frames >= r.frames - r.cursor && frames != 0 => return,
+            Some(r) => r.factor().unwrap_or(0.),
+            None => 1.,
+        };
+        self.release = Some(Release {
+            start,
+            frames,
+            cursor: 0,
+            curve,
+        });
     }
     fn render(&mut self, out: &mut [f32], rate: u32, effects: f32) -> usize {
         let scale = self.sound.gain
@@ -424,11 +429,15 @@ impl Mixer {
                         // A same-frame replacement owns the lane, even when
                         // the previous track ended on the final buffered frame.
                         self.ended.retain(|v| v.lane != new.lane);
-                        for old in &mut self.voices {
+                        self.voices.retain_mut(|old| {
                             if old.lane == new.lane {
+                                if old.age == 0 && old.mode == Mode::Track {
+                                    return false;
+                                }
                                 old.stop(new.fade, vec![]);
                             }
-                        }
+                            true
+                        });
                     }
                     if new.mode == Mode::Track {
                         self.track = Some(new.sound.title.clone());
@@ -584,6 +593,44 @@ mod tests {
         assert!(block[..1600].iter().all(|v| *v == 0.1));
         assert!(block[1600..].iter().all(|v| *v == 0.5));
         assert_eq!(m.frame, 9600);
+    }
+    #[test]
+    fn shorter_stop_takes_over_a_tail_from_its_current_level() {
+        let mut m = Mixer::new(48000);
+        let mut v = voice("outro", 0.8);
+        v.stop(156000, vec![1., 0.75, 0.]);
+        m.voices.push(v);
+        let mut block = vec![];
+        m.render(24000, &mut block);
+        let last = *block.last().unwrap();
+        m.voices[0].stop(6000, vec![]);
+        m.voices[0].stop(15000, vec![]);
+        assert_eq!(m.render(9600, &mut block), 6000);
+        assert!((last - block[0]).abs() < 0.0001);
+        assert!(block.windows(2).all(|p| p[1] <= p[0]));
+        assert!(!m.audible());
+    }
+    #[test]
+    fn successive_track_skips_before_resume_only_fade_the_heard_track() {
+        let mut m = Mixer::new(48000);
+        let track = |gain| {
+            let mut v = voice("music", gain);
+            v.mode = Mode::Track;
+            v.fade = 4800;
+            v
+        };
+        m.voices.push(track(0.2));
+        let mut out = vec![];
+        m.render(5000, &mut out);
+        for gain in [0.8, 0.4] {
+            m.queue.push_back((m.frame, Command::Play(track(gain))));
+            m.apply();
+        }
+        assert_eq!(m.active(), 2);
+        m.render(4801, &mut out);
+        assert!((out[4800] - 0.3).abs() < 0.0001);
+        assert!(m.ended.is_empty());
+        assert_eq!(m.active(), 1);
     }
     #[test]
     fn tail_reaches_silence_without_creating_keepalive_blocks() {
