@@ -2,6 +2,7 @@ mod common;
 use common::Lab;
 use igmp_player::{
     Error,
+    catalog::{Release, hash},
     library::{InitialState, Profile, Target},
     session::Session,
     store::Cancel,
@@ -181,16 +182,20 @@ fn a_retired_revision_cannot_change_when_relisted_even_without_an_install() {
     lab.index(4, vec![old, lab.release("island", 2, 1)]);
 }
 
-#[test]
-fn the_first_refresh_after_upgrade_compares_preexisting_signed_receipts() {
-    let lab = Lab::new();
-    let mut old = lab.release("river", 1, 0);
-    let first = lab.index(1, vec![old.clone()]);
+fn save_river_receipt(lab: &Lab, releases: Vec<Release>) {
+    let first = lab.index(1, releases);
     lab.store
         .offer(&first, &Profile::default(), "river", Target::Play)
         .unwrap()
         .prepare(None, &Cancel::default())
         .unwrap();
+}
+
+#[test]
+fn the_first_refresh_after_upgrade_compares_preexisting_signed_receipts() {
+    let lab = Lab::new();
+    let mut old = lab.release("river", 1, 0);
+    save_river_receipt(&lab, vec![old.clone()]);
     lab.index(2, vec![]);
     // Simulate upgrading a pre-ledger installation after a delisting.
     fs::remove_file(lab.store.root().join("revisions.json")).unwrap();
@@ -201,6 +206,74 @@ fn the_first_refresh_after_upgrade_compares_preexisting_signed_receipts() {
         Err(Error::Integrity)
     ));
     assert_eq!(lab.store.cached().unwrap().catalog().sequence, 2);
+}
+
+#[test]
+fn upgrade_retries_an_unreadable_receipt_before_recording_history() {
+    let lab = Lab::new();
+    let mut old = lab.release("river", 1, 0);
+    save_river_receipt(&lab, vec![old.clone()]);
+    let saved = fs::read(lab.store.root().join("catalog.json")).unwrap();
+    lab.index(2, vec![]);
+    let ledger = lab.store.root().join("revisions.json");
+    fs::remove_file(&ledger).unwrap();
+    let receipts = lab.store.root().join("receipts");
+    let receipt = receipts.join(hash(&saved));
+    // A directory at the receipt path causes a read error even when running as root.
+    fs::remove_file(&receipt).unwrap();
+    fs::create_dir(&receipt).unwrap();
+    lab.publish(3, vec![lab.release("lake", 1, 0)], vec![]);
+    let cancel = Cancel::default();
+    assert!(matches!(lab.store.refresh(&cancel), Err(Error::Io(_))));
+    assert!(!ledger.exists());
+    assert_eq!(lab.store.cached().unwrap().catalog().sequence, 2);
+
+    fs::remove_dir(&receipt).unwrap();
+    fs::write(&receipt, saved).unwrap();
+    fs::create_dir(receipts.join(".igmp-1-1.part")).unwrap();
+    let foreign = Lab::new();
+    foreign.publish(1, vec![foreign.release("lake", 1, 1)], vec![]);
+    let untrusted = fs::read(foreign.temp.path().join("origin/catalog.json")).unwrap();
+    fs::write(receipts.join(hash(&untrusted)), untrusted).unwrap();
+    lab.store.refresh(&cancel).unwrap();
+    assert!(ledger.exists());
+    old.title.en.push('!');
+    lab.publish(4, vec![old], vec![]);
+    assert!(matches!(lab.store.refresh(&cancel), Err(Error::Integrity)));
+}
+
+#[test]
+fn upgrade_quarantines_conflicting_signed_history_without_blocking_revocations() {
+    let lab = Lab::new();
+    let old = lab.release("river", 1, 0);
+    let mut other = lab.release("lake", 1, 0);
+    save_river_receipt(&lab, vec![old.clone(), other.clone()]);
+    let cancel = Cancel::default();
+    // Simulate a pre-ledger cache that relisted a changed revision after a gap.
+    let mut changed = old.clone();
+    changed.title.en.push('!');
+    lab.publish(3, vec![changed.clone()], vec![]);
+    let cached = lab.store.root().join("catalog.json");
+    let legacy = fs::read(lab.temp.path().join("origin/catalog.json")).unwrap();
+    fs::write(&cached, &legacy).unwrap();
+    fs::remove_file(lab.store.root().join("revisions.json")).unwrap();
+    lab.publish(4, vec![old.clone()], vec![]);
+    assert!(matches!(lab.store.refresh(&cancel), Err(Error::Integrity)));
+    let revoked = vec![old.manifest.sha256.clone()];
+    lab.publish(4, vec![lab.release("river", 2, 0)], revoked.clone());
+    lab.store.refresh(&cancel).unwrap();
+    // Simulate interruption after writing the ledger but before replacing the cache.
+    fs::write(&cached, legacy).unwrap();
+    lab.store.refresh(&cancel).unwrap();
+    lab.publish(5, vec![], vec![]);
+    assert!(matches!(lab.store.refresh(&cancel), Err(Error::Integrity)));
+    other.title.en.push('!');
+    for replay in [old, changed, other] {
+        lab.publish(5, vec![replay], revoked.clone());
+        assert!(matches!(lab.store.refresh(&cancel), Err(Error::Integrity)));
+    }
+    lab.publish(5, vec![], revoked);
+    lab.store.refresh(&cancel).unwrap();
 }
 
 #[test]

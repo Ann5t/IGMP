@@ -464,6 +464,9 @@ impl Store {
         cancel: &Cancel,
     ) -> Result<()> {
         const LIMIT: usize = 4 * 1024 * 1024;
+        // Never matches a digest. Neither version of an ambiguous pre-ledger
+        // pair may be relisted, even after all its receipts disappear.
+        const CONFLICT: &str = "conflict";
         let path = self.root().join("revisions.json");
         let mut history: BTreeMap<String, String> = if path.try_exists()? {
             serde_json::from_slice(&read_file(&path, LIMIT)?)?
@@ -471,12 +474,18 @@ impl Store {
             BTreeMap::new()
         };
         let before = history.len();
-        let mut remember = |index: &Index| -> Result<()> {
+        let mut remember = |index: &Index, historical: bool| -> Result<()> {
             for r in &index.catalog.releases {
                 let key = format!("{}:{}", r.id, r.revision);
                 let digest = hash(&serde_json::to_vec(r)?);
-                if *history.entry(key).or_insert_with(|| digest.clone()) != digest {
-                    return Err(Error::Integrity);
+                let known = history.entry(key).or_insert_with(|| digest.clone());
+                if *known != digest {
+                    // A failed catalog write can leave a committed conflict
+                    // marker alongside the old cache. Allow a clean retry.
+                    if !historical || (before != 0 && known != CONFLICT) {
+                        return Err(Error::Integrity);
+                    }
+                    *known = CONFLICT.to_owned();
                 }
             }
             Ok(())
@@ -487,17 +496,20 @@ impl Store {
             for entry in fs::read_dir(receipts)? {
                 cancel.check()?;
                 let id = entry?.file_name();
-                if let Some(id) = id.to_str()
-                    && let Ok(saved) = self.receipt(id)
-                {
-                    remember(&saved)?;
+                if let Some(id) = id.to_str().filter(|id| valid_hash(id, 64)) {
+                    match self.receipt(id) {
+                        Ok(saved) => remember(&saved, true)?,
+                        // Incomplete scans must not commit a partial ledger.
+                        Err(e @ Error::Io(_)) => return Err(e),
+                        Err(_) => continue, // Invalid receipts are not history.
+                    }
                 }
             }
         }
         if let Some(current) = current {
-            remember(current)?;
+            remember(current, true)?;
         }
-        remember(next)?;
+        remember(next, false)?;
         if history.len() != before {
             let data = serde_json::to_vec(&history)?;
             if data.len() > LIMIT {
