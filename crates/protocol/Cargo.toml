@@ -6,6 +6,7 @@ license = "GPL-3.0-only"
 
 [features]
 low-pass = []
+score = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

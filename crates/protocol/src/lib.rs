@@ -2,6 +2,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+// Native tools write scores. The game module never renders audio or reads files.
+#[cfg(all(feature = "score", not(target_arch = "wasm32")))]
+pub mod score;
+
 pub const API: u32 = 1;
 pub const MAX_MESSAGE: usize = 256 * 1024;
 pub type Settings = BTreeMap<String, String>;

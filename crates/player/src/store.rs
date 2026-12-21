@@ -386,6 +386,11 @@ impl Store {
     /// The first view can select a verified included release even when the
     /// server is slow. This path never opens a socket or reads audio.
     pub(crate) fn startup_index(&self) -> Result<Index> {
+        // Read a replacement app bundle before autoplay can reopen a pinned
+        // slot. Its old, partially cached previews may need the new catalog.
+        if self.channel().is_none() {
+            return self.refresh(&Cancel::default());
+        }
         if self.config().updates.is_some() && self.0.included.get().is_none() {
             let cancel = Cancel::default();
             let bytes = self.library_bytes(None, &cancel)?;

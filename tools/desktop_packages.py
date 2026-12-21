@@ -49,6 +49,14 @@ def payload(stage, windows, soundscapes=None):
     return paths
 
 
+def retired_blobs(stage):
+    """Unmodified app files retired from the 0.1.21–23 Windows distributions."""
+    previous = (TOOLS / "windows-legacy-blobs.txt").read_text(encoding="ascii").splitlines()
+    if not all(re.fullmatch(r"[a-f0-9]{64}", name) for name in previous):
+        raise ValueError("Invalid legacy file digest")
+    return sorted(set(previous) - {p.name for p in (stage / "library/blobs").iterdir()})
+
+
 def windows_installer(stage, out, number, *, test=False):
     compiler = shutil.which("ISCC.exe")
     if not compiler:
@@ -63,9 +71,12 @@ def windows_installer(stage, out, number, *, test=False):
                     break
     if not compiler:
         raise RuntimeError("Install Inno Setup 6 or add ISCC.exe to PATH")
-    subprocess.run([compiler, "/Q", f"/O{out}", f"/DStage={stage}",
-                    f"/DProductVersion={number}", *(["/DTestInstall=1"] if test else []),
-                    str(TOOLS / "windows-preview.iss")], check=True)
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        retired = Path(temp) / "retired.txt"
+        retired.write_text("".join(f"{h}\n" for h in retired_blobs(stage)), encoding="ascii")
+        subprocess.run([compiler, "/Q", f"/O{out}", f"/DStage={stage}", f"/DRetired={retired}",
+                        f"/DProductVersion={number}", *(["/DTestInstall=1"] if test else []),
+                        str(TOOLS / "windows-preview.iss")], check=True)
 
 
 def debian(stage, out, number, files):

@@ -2259,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "igmp"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "cpal 0.18.2",
  "fastrand",
@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-android"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "jni 0.21.1",
  "slint",
@@ -2284,18 +2284,19 @@ dependencies = [
 
 [[package]]
 name = "igmp-client"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "cpal 0.18.2",
  "igmp-player",
  "igmp-protocol",
+ "image",
  "png",
  "slint",
 ]
 
 [[package]]
 name = "igmp-core"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "fastrand",
  "igmp-journal",
@@ -2310,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-harmony"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "bytemuck",
  "cc",
@@ -2326,7 +2327,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-journal"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "fastrand",
  "serde_json",
@@ -2334,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-mobile"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "igmp-client",
  "igmp-player",
@@ -2345,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "igmp-player"
-version = "0.1.23-preview.1"
+version = "0.1.24-preview.1"
 dependencies = [
  "chrono",
  "crossbeam-channel",
@@ -2382,6 +2383,7 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png",

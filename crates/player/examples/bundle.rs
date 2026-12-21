@@ -1,6 +1,8 @@
 //! Stage only files referenced by signed, supported releases. Never walk a
 //! development directory: it may contain a private key, user data or old audio.
-use igmp_player::catalog::{Blob, CATALOG_LIMIT, Catalog, Manifest, Program, Source, hash, unhex};
+use igmp_player::catalog::{
+    Blob, CATALOG_LIMIT, Catalog, Format, Manifest, Program, Source, hash, unhex,
+};
 use std::{
     collections::BTreeMap,
     fs,
@@ -67,12 +69,21 @@ fn stage(src: &Path, dest: &Path, pin: &str) -> Result<()> {
             copy(file)?;
         }
         for art in manifest.artwork.values() {
-            copy(&art.wide)?;
-            copy(&art.tall)?;
+            for image in [&art.wide, &art.tall] {
+                copy(image)?;
+                igmp_player::library::check_artwork(
+                    &blobs.join(&image.sha256),
+                    release.required.iter().any(|v| v == "webp-art-1"),
+                )?;
+            }
         }
         for asset in manifest.assets.values() {
             if let Source::Library { file } = &asset.source {
                 copy(file)?;
+                if asset.format == Format::Score {
+                    let data = read(&blobs.join(&file.sha256), file.size)?;
+                    igmp_protocol::score::Score::decode(&data).ok_or("invalid score")?;
+                }
             }
         }
     }

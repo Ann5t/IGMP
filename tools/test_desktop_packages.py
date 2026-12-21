@@ -59,6 +59,13 @@ class Packaging(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed"):
             desktop.payload(self.stage, True)
 
+    def test_upgrade_never_retires_a_blob_reused_by_the_next_version(self):
+        retired = desktop.retired_blobs(self.stage)
+        self.assertEqual(len(retired), 147)
+        self.assertNotIn(self.data.name, retired)
+        (self.data.parent / retired[0]).touch()
+        self.assertEqual(desktop.retired_blobs(self.stage), retired[1:])
+
     def test_linux_requires_icon_and_refuses_embedded_private_files(self):
         self.generate("linux")
         (self.stage / "igmp").write_bytes(b"test")

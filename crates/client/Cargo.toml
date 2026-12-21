@@ -5,6 +5,8 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+# Enable the decoder on the same image crate used by Slint's image cache.
+image = { version = "0.25.10", optional = true, default-features = false, features = ["webp"] }
 igmp-player = { path = "../player" }
 igmp-protocol = { path = "../protocol" }
 
@@ -19,7 +21,7 @@ png = "0.18"
 
 [features]
 default = ["ui"]
-ui = ["dep:slint"]
+ui = ["dep:slint", "dep:image"]
 
 [target.'cfg(not(any(target_os="android", target_env="ohos")))'.dependencies]
 slint = {version = "=1.19.1", optional = true, default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts","compat-1-18"]}

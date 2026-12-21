@@ -80,6 +80,7 @@ en.ReadyLabel1=Install [name/ver] with two synthesized demos. The default Minecr
 en.ReadyLabel2b=Exit the previous version from the system tray before installing.
 
 [Files]
+Source: "{#Retired}"; Flags: dontcopy
 Source: "{#Stage}\IGMP.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\README.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -100,3 +101,69 @@ Filename: "{app}\IGMP.exe"; Description: "{cm:LaunchProgram,IGMP}"; Flags: posti
 [CustomMessages]
 en.LaunchProgram=Open %1
 zhcn.LaunchProgram=打开 %1
+
+[Code]
+var
+  PreviousBundle: Boolean;
+
+function FileAttributes(Path: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function OrdinaryPath(Path: String): Boolean;
+begin
+  Result := (FileAttributes(Path) and $400) = 0;
+end;
+
+function IsPreviousBundle: Boolean;
+var
+  Digest, LibraryDir: String;
+begin
+  Result := False;
+  LibraryDir := ExpandConstant('{app}\library');
+  if not (OrdinaryPath(ExpandConstant('{app}')) and OrdinaryPath(LibraryDir)
+      and OrdinaryPath(LibraryDir + '\catalog.json')) then exit;
+  try
+    Digest := Lowercase(GetSHA256OfFile(LibraryDir + '\catalog.json'));
+    { Exact signed catalogs shipped with 0.1.21 and 0.1.22/23. }
+    Result := (Digest = '852a20c0c3da656b262dcc2fcc183491f6adcefab75bec8e20422e8d716ab643')
+           or (Digest = '0122b0dc1b64605c68205d4571aae95949e1eb8a68ad2d2827527ef0a3ac3fc0');
+  except
+    Log('Unknown previous bundle, keeping old files.');
+  end;
+end;
+
+procedure RetireOldFiles;
+var
+  Names: TArrayOfString;
+  I: Integer;
+  Dir, Path: String;
+begin
+  Dir := ExpandConstant('{app}\library\blobs');
+  if not OrdinaryPath(Dir) then exit;
+  ExtractTemporaryFile('retired.txt');
+  if not LoadStringsFromFile(ExpandConstant('{tmp}\retired.txt'), Names) then exit;
+  for I := 0 to GetArrayLength(Names) - 1 do begin
+    Path := Dir + '\' + Names[I];
+    if (Length(Names[I]) = 64) and OrdinaryPath(Path) then begin
+      try
+        if Lowercase(GetSHA256OfFile(Path)) = Names[I] then
+          DeleteFile(Path);
+      except
+        Log('Keeping an unreadable file from the previous bundle.');
+      end;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then PreviousBundle := IsPreviousBundle;
+  if (CurStep = ssPostInstall) and PreviousBundle then begin
+    { Only the installed program directory. Never touch per-user data. }
+    try
+      RetireOldFiles;
+    except
+      Log('Could not retire files from the previous bundle.');
+    end;
+  end;
+end;

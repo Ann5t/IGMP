@@ -18,10 +18,13 @@ pub const CAPABILITIES: &[&str] = &[
     "bed-1",
     "loops-1",
     "wave-loops-1",
+    "score-1",
     "low-pass-1",
     "now-playing-detail-1",
     "frames-1",
     "art-1",
+    "webp-art-1",
+    "preview-fallback-1",
     "attribution-1",
     "imports-1",
     "local-time-1",
@@ -278,6 +281,8 @@ pub enum Format {
     Encoded,
     /// Frame-addressable integer PCM WAVE. The source clock is in the header.
     Wave,
+    /// Signed, finite instrumental score rendered locally in playback order.
+    Score,
     /// Signed 16-bit mono little-endian at 24 kHz.
     Pcm,
     /// Already arranged and normalized loop. Skip short-clip assembly.
@@ -352,6 +357,9 @@ pub struct Manifest {
     pub assets: BTreeMap<String, Asset>,
     #[serde(default)]
     pub artwork: BTreeMap<String, Artwork>,
+    /// Signed, exact prior manifests whose missing local preview media we can supply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub preview_for: Vec<String>,
     #[serde(default)]
     pub settings: Vec<OptionSpec>,
     pub next: Text,
@@ -381,6 +389,17 @@ impl Manifest {
         {
             return Err(Error::Invalid("manifest limits"));
         }
+        if !self.preview_for.is_empty()
+            && (!r.required.iter().any(|v| v == "preview-fallback-1")
+                || self.preview_for.len() > 16
+                || self.preview_for.iter().enumerate().any(|(i, h)| {
+                    !valid_hash(h, 64)
+                        || *h == r.manifest.sha256
+                        || self.preview_for[..i].contains(h)
+                }))
+        {
+            return Err(Error::Invalid("preview fallback"));
+        }
         let mut bytes = 0u64;
         for (id, a) in &self.assets {
             if !identifier(id) || !label(&a.title, 256) {
@@ -400,6 +419,13 @@ impl Manifest {
                 Source::Folder if a.format == Format::Encoded => 0,
                 _ => return Err(Error::Invalid("unapproved media source")),
             };
+            if a.format == Format::Score
+                && (!r.required.iter().any(|v| v == "score-1")
+                    || !matches!(a.source, Source::Library { .. })
+                    || size > igmp_protocol::score::MAX_BYTES as u64)
+            {
+                return Err(Error::Invalid("score source or capability"));
+            }
             if a.format == Format::Wave
                 && (!r.required.iter().any(|name| name == "wave-loops-1")
                     || !matches!(a.source, Source::Library { .. } | Source::Import { .. }))

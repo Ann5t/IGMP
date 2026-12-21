@@ -4,7 +4,7 @@ param(
     [switch]$X86Only,
     [switch]$Bundled,
     [switch]$Release,
-    [int]$Code = 23,
+    [int]$Code = 24,
     [string]$UpdatesUrl = '',
     [string]$Notices = '',
     [string]$Soundscapes = ''
@@ -55,7 +55,6 @@ if ($Release) {
         throw 'Use the preview version code from Cargo.toml.'
     }
     $version = $Matches[1]
-    $apk = "out/IGMP-0.1.$Code-Android-unsigned.apk"
 }
 $Catalog = (Resolve-Path -LiteralPath $Catalog).Path
 if ($Notices) {
@@ -102,6 +101,9 @@ try {
         $flags = @('-C', "link-arg=--target=${t}26", '-C', 'link-arg=-Wl,-z,max-page-size=16384')
         if ($Release) {
             $flags += @("--remap-path-prefix=$env:USERPROFILE=/build", "--remap-path-prefix=$($env:USERPROFILE.Replace('\','/'))=/build", "--remap-path-prefix=$root=/src")
+            # Cargo may live outside the checkout. Generated bindings refer
+            # to OUT_DIR, which would otherwise disclose a local build path.
+            $flags += @("--remap-path-prefix=$cargoOutput=/target", "--remap-path-prefix=$($cargoOutput.Replace('\','/'))=/target")
             $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
         } else {
             [Environment]::SetEnvironmentVariable("CARGO_TARGET_${upper}_RUSTFLAGS", ($flags -join ' '))
@@ -118,26 +120,42 @@ try {
     try {
         # aapt2 -A on Windows writes nested assets with backslashes. AssetManager
         # only understands ZIP paths with '/'. jar always uses that separator.
-        $entries = @('classes.dex', 'lib')
-        if ($Bundled) { $entries += 'assets' }
-        jar uf base.apk @entries
-        if ($Bundled) {
-            $paths = jar tf base.apk
-            if ($paths -cnotcontains 'assets/library/catalog.json' -or
-                    $paths -match '\\' -or !($paths -cmatch '^assets/library/blobs/[0-9a-f]{64}$')) {
+        # A phone needs one native library. Keep the development APK universal
+        # by default, and produce independently installable release APKs.
+        $variants = if ($Release) { 'arm64-v8a', 'x86_64' } else { 'dev' }
+        foreach ($abi in $variants) {
+            $inputApk = "package-$abi.apk"
+            $outputApk = "aligned-$abi.apk"
+            Copy-Item -LiteralPath base.apk -Destination $inputApk
+            $native = if ($Release) { "lib/$abi" } else { 'lib' }
+            $entries = @('classes.dex', $native)
+            if ($Bundled) { $entries += 'assets' }
+            jar uf $inputApk @entries
+            $paths = jar tf $inputApk
+            if ($Bundled -and ($paths -cnotcontains 'assets/library/catalog.json' -or
+                    $paths -match '\\' -or !($paths -cmatch '^assets/library/blobs/[0-9a-f]{64}$'))) {
                 throw 'Invalid APK library paths'
             }
+            zipalign -P 16 -f 4 $inputApk $outputApk
+            if ($Release) {
+                $libs = @($paths -cmatch '^lib/.+\.so$')
+                $info = aapt2 dump badging $outputApk
+                if ($libs.Count -ne 1 -or $libs[0] -cne "lib/$abi/libigmp_mobile.so" -or
+                        $info -match 'application-debuggable' -or
+                        !($info -match "^package: name='dev\.igmp\.player' versionCode='$Code' ") -or
+                        !($info -match "^native-code: '$abi'\s*$")) {
+                    throw "Unexpected release application ID, version code, ABI or debug flag for $abi."
+                }
+                zipalign -P 16 -c 4 $outputApk
+            }
         }
-        zipalign -P 16 -f 4 base.apk aligned.apk
     } finally { Pop-Location }
     if ($Release) {
-        $info = aapt2 dump badging "$dir/aligned.apk"
-        if ($info -match 'application-debuggable' -or !($info -match "^package: name='dev\.igmp\.player' ")) {
-            throw 'Unexpected release application ID or debug flag.'
+        foreach ($abi in $variants) {
+            $apk = "out/IGMP-0.1.$Code-Android-$abi-unsigned.apk"
+            Copy-Item -LiteralPath "$dir/aligned-$abi.apk" -Destination $apk
+            Write-Host "Unsigned release ready for separate signing: $apk"
         }
-        zipalign -P 16 -c 4 "$dir/aligned.apk"
-        Copy-Item -LiteralPath "$dir/aligned.apk" -Destination $apk
-        Write-Host "Unsigned release ready for separate signing: $apk"
         return
     }
     $keys = Join-Path $env:LOCALAPPDATA 'IGMP/dev'
@@ -146,7 +164,7 @@ try {
     if (!(Test-Path -LiteralPath $store)) {
         keytool -genkeypair -keystore $store -alias igmp -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 3650 -dname 'CN=IGMP Preview'
     }
-    apksigner.bat sign --ks $store --ks-pass pass:android --out $apk "$dir/aligned.apk"
+    apksigner.bat sign --ks $store --ks-pass pass:android --out $apk "$dir/aligned-dev.apk"
     apksigner.bat verify --verbose $apk
     zipalign -P 16 -c 4 $apk
     Write-Host "Built local $apk"

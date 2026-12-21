@@ -49,7 +49,7 @@ fn capture(
 }
 
 // Exercise the packaged releases without requiring local audio or a catalog.
-fn library_source_notes(v: &Player) {
+fn library_source_notes(v: &Player, preview: Option<&Snapshot>) {
     let entry = |id: &str, manifest: &str| Entry {
         id: id.into(),
         title: Text::new(id, id),
@@ -62,7 +62,7 @@ fn library_source_notes(v: &Player) {
         supported: true,
         rollback: false,
     };
-    let mut s = Snapshot {
+    let mut s = preview.cloned().unwrap_or_else(|| Snapshot {
         local_library: true,
         items: vec![
             entry(
@@ -75,7 +75,9 @@ fn library_source_notes(v: &Player) {
             ),
         ],
         ..Snapshot::default()
-    };
+    });
+    s.zh = false;
+    s.local_library = true;
     let status = |i| v.get_packs().row_data(i).unwrap().status;
     apply(v, None, &s);
     assert!(status(0).contains("400 MiB") && status(0).contains("after consent"));
@@ -104,7 +106,7 @@ fn library_source_notes(v: &Player) {
     let old = s.clone();
     s.items[0].supported = false;
     s.items[1].update = false;
-    s.items[1].revision = 12;
+    s.items[1].revision -= 1;
     s.items[1].play_manifest = Some("0".repeat(64));
     apply(v, Some(&old), &s);
     assert!(!v.get_packs().row_data(0).unwrap().ready && status(0).contains("Update IGMP"));
@@ -125,7 +127,7 @@ fn four_layouts_use_the_same_touch_targets() {
     slint::platform::set_platform(Box::new(Headless(window.clone(), clock.clone()))).unwrap();
     let v = Player::new().unwrap();
     v.show().unwrap();
-    library_source_notes(&v);
+    library_source_notes(&v, None);
     let click = |x, y| {
         let position = slint::LogicalPosition::new(x, y);
         let button = PointerEventButton::Left;
@@ -145,7 +147,11 @@ fn four_layouts_use_the_same_touch_targets() {
     };
     // Optional real paired catalog; otherwise run using game-independent fixtures.
     let mut art = [None, None];
-    if let Some(root) = std::env::var_os("IGMP_TEST_CATALOG") {
+    let release = std::env::var_os("IGMP_TEST_RELEASE_CATALOG");
+    if let Some(root) = release
+        .clone()
+        .or_else(|| std::env::var_os("IGMP_TEST_CATALOG"))
+    {
         let dir = PathBuf::from(root);
         let store =
             crate::source::configure(&dir.join("test-ui"), Some(&dir), true, vec![]).unwrap();
@@ -174,6 +180,15 @@ fn four_layouts_use_the_same_touch_targets() {
                 .unwrap();
             let p = offer.prepare(r.terms().as_deref(), &token).unwrap();
             let art_keys = &p.manifest().artwork;
+            for (name, pair) in art_keys {
+                for (tall, file) in [(false, &pair.wide), (true, &pair.tall)] {
+                    let path = p.artwork(name, tall, true, &token).unwrap();
+                    let decoded =
+                        slint::Image::load_from_path(&path).expect("Slint artwork decoder");
+                    let size = decoded.size();
+                    assert!(size.width > 0 && size.height > 0, "{}", file.sha256);
+                }
+            }
             let key = art_keys
                 .get_key_value("lake")
                 .map_or_else(|| art_keys.keys().next().unwrap(), |(k, _)| k);
@@ -188,6 +203,11 @@ fn four_layouts_use_the_same_touch_targets() {
                 r.notice.clone(),
                 p.manifest().attribution.clone(),
             ));
+        }
+        // An unreviewed local build may reuse the same id and revision. For
+        // distribution, check the actual manifest digests in both languages.
+        if release.is_some() {
+            library_source_notes(&v, Some(&base));
         }
     } else {
         for (i, name) in ["River valley", "Night session"].iter().enumerate() {

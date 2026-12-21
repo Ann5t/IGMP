@@ -23,15 +23,15 @@
 
 ## 下载预览版
 
-[0.1.23-preview.1 版本说明与校验值](https://github.com/Ann5t/IGMP/releases/tag/v0.1.23-preview.1) · [English guide](https://ann5t.github.io/igmp-site/en.html#download)
+[0.1.24-preview.1 版本说明与校验值](https://github.com/Ann5t/IGMP/releases/tag/v0.1.24-preview.1) · [English guide](https://ann5t.github.io/igmp-site/en.html#download)
 
-- **Android 8.0+**　[APK · 145.6 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Android.apk)，支持 ARM64 和 x86_64。
-- **Windows 10+**　[x64 安装程序 · 126.4 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Windows-x64-Setup.exe)，尚未签名。安装后在开始菜单打开 **IGMP Listening**。
-- **Linux**　[amd64 DEB · 121.2 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Linux-amd64.deb)，适用于有图形桌面和 glibc 2.35+ 的 Debian、Ubuntu 等系统。
+- **Android 8.0+**　多数 64 位手机和平板选 [ARM64 APK · 19.7 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.24-preview.1/IGMP-0.1.24-Android-arm64-v8a.apk)。x86_64 设备或模拟器选 [x86_64 APK · 20.2 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.24-preview.1/IGMP-0.1.24-Android-x86_64.apk)。
+- **Windows 10+**　[x64 安装程序 · 18.9 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.24-preview.1/IGMP-0.1.24-Windows-x64-Setup.exe)，尚未签名。安装后在开始菜单打开 **IGMP Listening**。
+- **Linux**　[amd64 DEB · 18.3 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.24-preview.1/IGMP-0.1.24-Linux-amd64.deb)，适用于有图形桌面和 glibc 2.35+ 的 Debian、Ubuntu 等系统。
 
-免安装可选 [Windows ZIP](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Windows-x64.zip) 或 [Linux tar.gz](https://github.com/Ann5t/IGMP/releases/download/v0.1.23-preview.1/IGMP-0.1.23-Linux-x86_64.tar.gz)。GitHub 绿色 Code 按钮下载的是[源码](#在源码工作区运行)。
+免安装可选 [Windows ZIP · 18.6 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.24-preview.1/IGMP-0.1.24-Windows-x64.zip) 或 [Linux tar.gz · 21.3 MiB](https://github.com/Ann5t/IGMP/releases/download/v0.1.24-preview.1/IGMP-0.1.24-Linux-x86_64.tar.gz)。GitHub 绿色 Code 按钮下载的是[源码](#在源码工作区运行)。
 
-**已经装过 0.1.22？** 退出后覆盖安装，便携版解压到新目录。两个声景仍为 r12，设置、缓存和已导入的分轨可以沿用。从 0.1.21 升级请[分别更新两个声景](docs/内部试听.md#从-0121-升级)。
+**从 0.1.21 至 0.1.23 升级**　退出后覆盖安装，便携版解压到新目录。可继续使用原有声景、设置、缓存和导入的分轨。想切换到 r13，在「本机声景库」分别点「更新 → 确认并播放」。[升级与回退](docs/内部试听.md#从旧版升级)
 
 ## 第一次听
 
@@ -53,7 +53,7 @@
 
 八名模拟玩家共用一个卡池。跟着其中一人买牌、换阵容，你会听到旋律、和声和鼓点重新组合。选秀时，等待入场的音乐变轻，轮到你时再回到原来的节拍。一局结束，乐队收尾，下一局从序曲开始。
 
-没有游戏分轨也能离线听完整一局。只听强音争霸不会下载 Minecraft 音频。暂停会保留本局，点「下一局」或切换声景再回来会重新开局。
+播放器在本机边播边合成原创分轨，没有游戏录音也能离线听完整一局。只听强音争霸不会下载 Minecraft 音频。暂停会保留本局，点「下一局」或切换声景再回来会重新开局。
 
 [听一轮选秀](docs/S10使用与验证.md#听一轮选秀) · [导入立体声 WAV](docs/S10使用与验证.md#本地分轨)
 

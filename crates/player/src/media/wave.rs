@@ -87,20 +87,7 @@ fn header(file: &mut File) -> Result<(u32, usize, usize, u64, u64)> {
 
 pub(super) fn from_file(mut file: File, rate: u32, offset: u64, repeat: bool) -> Result<Stream> {
     let (hz, channels, width, data, frames) = header(&mut file)?;
-    let ticks = offset.checked_mul(u64::from(hz)).ok_or(Error::Budget)?;
-    let frame = ticks / u64::from(rate);
-    let phase = (ticks % u64::from(rate)) as u32;
-    if !repeat && frame >= frames {
-        return Err(Error::Missing);
-    }
-    let past = if hz == rate {
-        0
-    } else if repeat {
-        resample::HISTORY
-    } else {
-        frame.min(resample::HISTORY as u64) as usize
-    };
-    let start = (frame % frames + frames - past as u64 % frames) % frames;
+    let (start, phase, past) = super::source_position(hz, rate, frames, offset, repeat)?;
     file.seek(SeekFrom::Start(data + start * (channels * width) as u64))?;
     let samples = Wave {
         file: BufReader::with_capacity(32 * 1024, file),

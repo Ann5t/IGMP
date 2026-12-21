@@ -20,6 +20,7 @@ use std::{
 };
 
 pub(crate) mod resample;
+mod score;
 mod wave;
 
 const PCM_RATE: u32 = 24000;
@@ -27,6 +28,34 @@ const PCM_RATE: u32 = 24000;
 // not count. There is no session-wide limit on tracks, time, or requests.
 const MAX_DECODES_PER_REQUEST: usize = 8;
 type Stream = Box<dyn Iterator<Item = f32> + Send>;
+
+/// Shared seek and pre-roll for file-backed and synthesized PCM.
+fn source_position(
+    hz: u32,
+    rate: u32,
+    frames: u64,
+    offset: u64,
+    repeat: bool,
+) -> Result<(u64, u32, usize)> {
+    if rate == 0 || frames == 0 {
+        return Err(Error::Invalid("source clock"));
+    }
+    let ticks = offset.checked_mul(u64::from(hz)).ok_or(Error::Budget)?;
+    let frame = ticks / u64::from(rate);
+    let phase = (ticks % u64::from(rate)) as u32;
+    if !repeat && frame >= frames {
+        return Err(Error::Missing);
+    }
+    let past = if hz == rate {
+        0
+    } else if repeat {
+        resample::HISTORY
+    } else {
+        frame.min(resample::HISTORY as u64) as usize
+    };
+    let start = (frame % frames + frames - past as u64 % frames) % frames;
+    Ok((start, phase, past))
+}
 
 pub(crate) type WavePool = BTreeMap<(String, u64, bool), Arc<Mutex<WaveBlock>>>;
 
@@ -45,7 +74,7 @@ pub(crate) struct Sound {
 }
 pub(crate) struct LoopSource {
     file: File,
-    wave: bool,
+    format: Format,
     offset: u64,
     speed: f32,
 }
@@ -103,10 +132,11 @@ impl Pcm {
             } => {
                 let mut file = src.file.try_clone()?;
                 file.rewind()?;
-                *input = if src.wave {
-                    wave::from_file(file, rate, src.offset.saturating_add(age), true)?
-                } else {
-                    loop_stream(file, rate, src.speed, age)?
+                let offset = src.offset.saturating_add(age);
+                *input = match src.format {
+                    Format::Wave => wave::from_file(file, rate, offset, true)?,
+                    Format::Score => score::from_file(file, rate, offset, true)?,
+                    _ => loop_stream(file, rate, src.speed, age)?,
                 };
                 *first = None;
             }
@@ -116,7 +146,11 @@ impl Pcm {
     }
     pub fn heap_bytes(&self) -> usize {
         match self {
-            Self::Stream { .. } | Self::Wave(_) => 1024 * 1024,
+            Self::Wave(block) => block.lock().unwrap().input.heap_bytes(),
+            Self::Stream {
+                source: Some(src), ..
+            } if src.format == Format::Score => score::BUDGET,
+            Self::Stream { .. } => 1024 * 1024,
             Self::Raw(_) => 16384,
             Self::Buffer { samples, .. } => samples.capacity() * 8,
         }
@@ -480,7 +514,7 @@ impl Request<'_> {
                 if chosen.is_some() && asset.format != Format::Encoded {
                     break;
                 }
-                let path = match package.resolve(&c.asset, fetch, cancel) {
+                let (path, format) = match package.resolve_media(&c.asset, fetch, cancel) {
                     Ok(path) => path,
                     Err(Error::Cancelled) => return Err(Error::Cancelled),
                     Err(Error::Missing) => continue,
@@ -505,7 +539,7 @@ impl Request<'_> {
                     }
                     continue;
                 }
-                let opened = self.prepared_pcm(&path, asset.format, c, waves);
+                let opened = self.prepared_pcm(&path, format, c, waves);
                 if let Ok((pcm, gain)) = opened {
                     return Ok(Sound {
                         pcm,
@@ -540,7 +574,7 @@ impl Request<'_> {
         c: &Choice,
         waves: &mut WavePool,
     ) -> Result<(Pcm, f32)> {
-        if fmt != Format::Wave
+        if !matches!(fmt, Format::Wave | Format::Score)
             || self.mode == Mode::Track
             || self.effects
             || !self.wave_compatible(c)
@@ -564,10 +598,10 @@ impl Request<'_> {
     fn open(&self, path: &Path, fmt: Format, c: &Choice) -> Result<(Pcm, f32)> {
         let repeat = self.mode == Mode::Loop;
         let loop_file = |file: &File| -> Result<_> {
-            Ok(if repeat && self.effects {
+            Ok(if repeat && (self.effects || fmt == Format::Score) {
                 Some(Box::new(LoopSource {
                     file: file.try_clone()?,
-                    wave: fmt == Format::Wave,
+                    format: fmt,
                     offset: self.offset,
                     speed: self.speed,
                 }))
@@ -576,13 +610,17 @@ impl Request<'_> {
             })
         };
         match fmt {
-            Format::Wave => {
+            Format::Wave | Format::Score => {
                 if !self.wave_compatible(c) {
                     return Err(Error::Incompatible);
                 }
                 let file = File::open(path)?;
                 let source = loop_file(&file)?;
-                let input = wave::from_file(file, self.rate, self.offset, repeat)?;
+                let input = if fmt == Format::Score {
+                    score::from_file(file, self.rate, self.offset, repeat)?
+                } else {
+                    wave::from_file(file, self.rate, self.offset, repeat)?
+                };
                 Ok((Pcm::stream(input, source)?, c.gain))
             }
             Format::Pcm | Format::Prepared => {
